@@ -1,0 +1,27 @@
+{
+  "name": "floating-teacher-orb",
+  "version": "1.0.0",
+  "description": "课堂悬浮球工具",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "pack": "electron-builder --win portable"
+  },
+  "devDependencies": {
+    "electron": "^33.0.0",
+    "electron-builder": "^25.0.0"
+  },
+  "build": {
+    "appId": "com.example.floatingorb",
+    "productName": "FloatingOrb",
+    "win": {
+      "target": "nsis"
+    },
+    "files": [
+      "main.js",
+      "preload.js",
+      "renderer/**/*",
+      "data/**/*"
+    ]
+  }
+}
