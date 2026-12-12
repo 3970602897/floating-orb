@@ -1,3 +1,15 @@
+// 网页版防报错补丁
+if (!window.orbAPI) {
+  window.orbAPI = {
+    setIgnoreMouseEvents: () => {},
+    dragWindow: () => {},
+    setPenMode: () => {},
+    loadStudents: async () => [{ id: '001', name: '测试学生', todayScore: 0, totalScore: 0 }],
+    saveStudents: async () => {},
+    addScore: async () => window.orbAPI.loadStudents(),
+    onDailySettled: () => {}
+  };
+}
 let currentMode = 'normal';
 let penTool = 'pen';
 let drawing = false;
