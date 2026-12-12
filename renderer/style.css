@@ -1,0 +1,68 @@
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html, body { width: 100%; height: 100%; overflow: hidden; background: transparent; font-family: "Microsoft YaHei", sans-serif; user-select: none; }
+
+/* 画布 */
+#overlay-canvas { position: fixed; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 1; }
+#overlay-canvas.active { pointer-events: auto; cursor: crosshair; }
+
+/* 悬浮球 */
+.orb {
+  position: fixed; right: 24px; bottom: 24px; width: 64px; height: 64px;
+  border-radius: 50%; background: linear-gradient(135deg, #4f8cff, #2d5bd1);
+  color: #fff; font-size: 26px; display: flex; align-items: center; justify-content: center;
+  cursor: grab; box-shadow: 0 8px 28px rgba(45, 91, 209, .45); z-index: 100;
+  transition: all .3s cubic-bezier(0.175, 0.885, 0.32, 1.275); app-region: no-drag;
+}
+.orb:active { cursor: grabbing; }
+
+/* 轮盘菜单 */
+#radial-menu { position: fixed; right: 24px; bottom: 24px; width: 64px; height: 64px; z-index: 90; pointer-events: none; }
+.radial-item {
+  position: absolute; top: 50%; left: 50%; width: 48px; height: 48px;
+  margin-top: -24px; margin-left: -24px; border-radius: 50%;
+  background: rgba(28, 30, 38, .92); border: 2px solid rgba(79, 140, 255, .4);
+  color: #fff; cursor: pointer; display: flex; flex-direction: column;
+  align-items: center; justify-content: center; pointer-events: auto;
+  transform: translate(0, 0) scale(0); opacity: 0;
+  transition: all 0.3s cubic-bezier(0.175, 0.885, 0.32, 1.275);
+}
+.radial-item:hover { background: #4f8cff; border-color: #fff; transform: scale(1.15) !important; }
+.radial-item .icon { font-size: 18px; }
+.radial-item .label { font-size: 10px; margin-top: -2px; }
+#radial-menu.active .radial-item { opacity: 1; }
+
+/* 通用面板 */
+.panel {
+  position: fixed; z-index: 200; background: rgba(28, 30, 38, .96); color: #e8eaf0;
+  border-radius: 14px; padding: 14px; box-shadow: 0 16px 48px rgba(0,0,0,.5);
+  backdrop-filter: blur(16px); min-width: 240px; app-region: no-drag;
+}
+.hidden { display: none !important; }
+
+/* 积分面板 */
+#score-panel { right: 24px; bottom: 100px; width: 340px; max-height: 70vh; display: flex; flex-direction: column; }
+.panel-head { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
+.panel-head input { flex: 1; padding: 8px 12px; border-radius: 8px; border: 1px solid rgba(255,255,255,.15); background: rgba(0,0,0,.3); color: #fff; outline: none; }
+.panel-head button { background: transparent; border: none; color: #aaa; font-size: 16px; cursor: pointer; }
+.student-list { overflow-y: auto; flex: 1; }
+.student-row { display: flex; align-items: center; gap: 10px; padding: 9px 10px; border-radius: 9px; cursor: pointer; transition: background .15s; }
+.student-row:hover { background: rgba(255,255,255,.07); }
+.avatar { width: 36px; height: 36px; border-radius: 50%; background: linear-gradient(135deg, #f59e0b, #ef4444); display: flex; align-items: center; justify-content: center; font-size: 14px; font-weight: 700; flex-shrink: 0; }
+.stu-info { flex: 1; }
+.stu-name { font-size: 14px; }
+.stu-id { font-size: 11px; color: #888; }
+.stu-score { font-size: 13px; color: #4ade80; font-weight: 600; }
+
+/* 随机选人 */
+#random-panel { right: 24px; bottom: 100px; width: 280px; }
+#random-panel label { display: flex; align-items: center; gap: 8px; margin: 12px 0; font-size: 14px; }
+#random-panel input { width: 64px; padding: 6px 8px; border-radius: 6px; border: 1px solid rgba(255,255,255,.15); background: rgba(0,0,0,.3); color: #fff; text-align: center; }
+button.primary { width: 100%; padding: 10px; border-radius: 9px; border: none; background: #4f8cff; color: #fff; font-size: 14px; cursor: pointer; }
+button.primary:hover { background: #3b7aeb; }
+.pick-result { margin-top: 14px; text-align: center; font-size: 20px; font-weight: 700; color: #fbbf24; min-height: 30px; }
+
+/* 画笔工具条 */
+#pen-toolbar { left: 50%; bottom: 28px; transform: translateX(-50%); display: flex; gap: 8px; align-items: center; }
+#pen-toolbar button { padding: 8px 16px; border-radius: 9px; border: none; background: rgba(255,255,255,.1); color: #e8eaf0; font-size: 13px; cursor: pointer; }
+#pen-toolbar button.active { background: #4f8cff; color: #fff; }
+#exit-pen { background: rgba(239,68,68,.25) !important; color: #fca5a5 !important; }
