@@ -6,6 +6,10 @@ let students = [];
 let dragState = null;
 let isMenuOpen = false;
 
+// 悬浮球初始位置（右下角）
+let orbX = window.innerWidth - 88;
+let orbY = window.innerHeight - 88;
+
 const orb = document.getElementById('orb');
 const radialMenu = document.getElementById('radial-menu');
 const radialItems = document.querySelectorAll('.radial-item');
@@ -18,10 +22,26 @@ const ctx = canvas.getContext('2d');
 const radius = 90;
 const angles = [-45, 45, 135, -135];
 
+// 初始化位置
+function updateOrbPosition() {
+  orb.style.left = `${orbX}px`;
+  orb.style.top = `${orbY}px`;
+  radialMenu.style.left = `${orbX}px`;
+  radialMenu.style.top = `${orbY}px`;
+}
+updateOrbPosition();
+
 function fitCanvas() { canvas.width = window.innerWidth; canvas.height = window.innerHeight; }
 fitCanvas();
-window.addEventListener('resize', fitCanvas);
+window.addEventListener('resize', () => {
+  fitCanvas();
+  // 窗口大小改变时，确保悬浮球不出界
+  orbX = Math.min(orbX, window.innerWidth - 74);
+  orbY = Math.min(orbY, window.innerHeight - 74);
+  updateOrbPosition();
+});
 
+// 鼠标穿透控制
 function bindHoverPassThrough(el) {
   el.addEventListener('mouseenter', () => {
     if (currentMode === 'pen' || !el) return;
@@ -34,6 +54,7 @@ function bindHoverPassThrough(el) {
 }
 [orb, radialMenu, scorePanel, randomPanel, penToolbar].forEach(bindHoverPassThrough);
 
+// --- 悬浮球拖拽逻辑 ---
 orb.addEventListener('mousedown', (e) => {
   if (e.button !== 0) return;
   dragState = { startX: e.screenX, startY: e.screenY, moved: false };
@@ -43,9 +64,19 @@ window.addEventListener('mousemove', (e) => {
   if (!dragState) return;
   const dx = e.screenX - dragState.startX;
   const dy = e.screenY - dragState.startY;
+  
+  // 移动超过 3 像素才算拖拽
   if (Math.abs(dx) > 3 || Math.abs(dy) > 3) dragState.moved = true;
+  
   if (dragState.moved) {
-    window.orbAPI.dragWindow(dx, dy);
+    orbX += dx;
+    orbY += dy;
+
+    // 限制悬浮球不能拖出屏幕外 (64px球体 + 10px边距 = 74)
+    orbX = Math.max(10, Math.min(window.innerWidth - 74, orbX));
+    orbY = Math.max(10, Math.min(window.innerHeight - 74, orbY));
+
+    updateOrbPosition();
     dragState.startX = e.screenX;
     dragState.startY = e.screenY;
   }
@@ -53,10 +84,11 @@ window.addEventListener('mousemove', (e) => {
 
 window.addEventListener('mouseup', () => {
   if (!dragState) return;
-  if (!dragState.moved) toggleRadialMenu();
+  if (!dragState.moved) toggleRadialMenu(); // 没移动就是点击，展开菜单
   dragState = null;
 });
 
+// --- 轮盘动画 ---
 function toggleRadialMenu() {
   isMenuOpen = !isMenuOpen;
   if (isMenuOpen) {
@@ -93,6 +125,7 @@ window.addEventListener('mousedown', (e) => {
   if (isMenuOpen && !radialMenu.contains(e.target) && e.target !== orb) toggleRadialMenu();
 });
 
+// --- 模式切换 ---
 function switchMode(mode) {
   exitPenModeVisual();
   hideAllPanels();
@@ -108,6 +141,7 @@ function hideAllPanels() {
   penToolbar.classList.add('hidden');
 }
 
+// --- 画笔逻辑 ---
 function enterPenMode() {
   penToolbar.classList.remove('hidden');
   canvas.classList.add('active');
@@ -177,6 +211,7 @@ function drawSegment(from, to) {
   ctx.stroke();
 }
 
+// --- 积分管理 ---
 async function loadStudents() {
   students = await window.orbAPI.loadStudents();
   if (!students.length) {
@@ -216,6 +251,7 @@ function renderStudentList(keyword = '') {
 document.getElementById('search-input').addEventListener('input', (e) => renderStudentList(e.target.value));
 document.getElementById('close-score').addEventListener('click', () => switchMode('normal'));
 
+// --- 随机选人 ---
 document.getElementById('pick-btn').addEventListener('click', () => {
   const resultEl = document.getElementById('pick-result');
   if (!students.length) { resultEl.textContent = '暂无学生名单'; return; }
@@ -235,4 +271,5 @@ window.orbAPI.onDailySettled(async () => {
   if (currentMode === 'score') renderStudentList();
 });
 
+// 启动
 loadStudents();
