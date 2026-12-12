@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'">
+  <title>Floating Orb</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+
+<canvas id="overlay-canvas"></canvas>
+
+<div id="orb" class="orb">⚙️</div>
+
+<div id="radial-menu" class="hidden">
+  <button class="radial-item" data-mode="normal"><span class="icon">✅</span><span class="label">正常</span></button>
+  <button class="radial-item" data-mode="pen"><span class="icon">✏️</span><span class="label">画笔</span></button>
+  <button class="radial-item" data-mode="score"><span class="icon">📊</span><span class="label">积分</span></button>
+  <button class="radial-item" data-mode="random"><span class="icon">🎲</span><span class="label">抽人</span></button>
+</div>
+
+<div id="score-panel" class="panel hidden">
+  <div class="panel-head">
+    <input id="search-input" placeholder="搜索学号或姓名…" />
+    <button id="close-score">✕</button>
+  </div>
+  <div id="student-list" class="student-list"></div>
+</div>
+
+<div id="random-panel" class="panel hidden">
+  <div class="panel-head">
+    <span>随机选人</span>
+    <button id="close-random">✕</button>
+  </div>
+  <label>抽取人数：<input id="pick-count" type="number" min="1" max="5" value="1" /></label>
+  <button id="pick-btn" class="primary">开始抽取</button>
+  <div id="pick-result" class="pick-result"></div>
+</div>
+
+<div id="pen-toolbar" class="panel hidden">
+  <button data-pen="pen" class="active">✏️ 画笔</button>
+  <button data-pen="eraser">🧽 橡皮擦（左键）</button>
+  <button id="exit-pen">✕ 退出</button>
+</div>
+
+<script src="renderer.js"></script>
+</body>
+</html>
