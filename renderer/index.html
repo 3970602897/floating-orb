@@ -19,6 +19,7 @@
   <button class="radial-item" data-mode="random"><span class="icon">🎲</span><span class="label">抽人</span></button>
 </div>
 
+<!-- 积分面板 -->
 <div id="score-panel" class="panel hidden">
   <div class="panel-head">
     <input id="search-input" placeholder="搜索学号或姓名…" />
@@ -27,6 +28,26 @@
   <div id="student-list" class="student-list"></div>
 </div>
 
+<!-- 积分加分弹窗 -->
+<div id="score-modal" class="modal hidden">
+  <div class="modal-box">
+    <div class="modal-title" id="modal-student-name">学生姓名</div>
+    <div class="modal-sub" id="modal-student-id">学号</div>
+    <div class="quick-btns">
+      <button data-delta="1">+1分</button>
+      <button data-delta="2">+2分</button>
+      <button data-delta="3">+3分</button>
+      <button data-delta="5">+5分</button>
+    </div>
+    <div class="custom-score">
+      <input id="custom-delta" type="number" placeholder="自定义分值" />
+      <button id="confirm-custom">确定加分</button>
+    </div>
+    <button id="close-modal" class="cancel-btn">取消</button>
+  </div>
+</div>
+
+<!-- 随机选人 -->
 <div id="random-panel" class="panel hidden">
   <div class="panel-head">
     <span>随机选人</span>
@@ -37,10 +58,14 @@
   <div id="pick-result" class="pick-result"></div>
 </div>
 
+<!-- 画笔工具条（新增：选择、撤销、清除） -->
 <div id="pen-toolbar" class="panel hidden">
   <button data-pen="pen" class="active">✏️ 画笔</button>
-  <button data-pen="eraser">🧽 橡皮擦（左键）</button>
-  <button id="exit-pen">✕ 退出</button>
+  <button data-pen="eraser">🧽 橡皮擦</button>
+  <button data-pen="select">🔲 选择</button>
+  <button id="undo-btn">↩️ 撤销</button>
+  <button id="clear-btn">🗑️ 清除全部</button>
+  <button id="exit-pen" class="danger">✕ 退出</button>
 </div>
 
 <script src="renderer.js"></script>
