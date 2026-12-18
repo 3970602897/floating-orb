@@ -31,7 +31,6 @@ let dragState = null;
 let isMenuOpen = false;
 let modalTargetId = null;
 
-// 穿透状态集中管理
 let isIgnoring = true;
 let pointerDownOnOrb = false;
 let lastMouseX = window.innerWidth - 56;
@@ -42,7 +41,9 @@ let orbY = window.innerHeight - 88;
 
 const orb = document.getElementById('orb');
 const radialMenu = document.getElementById('radial-menu');
-const radialItems = document.querySelectorAll('.radial-item');
+const wheelSvg = document.getElementById('wheel-svg');
+const wheelCenter = document.getElementById('wheel-center');
+const wheelItems = document.querySelectorAll('.wheel-item');
 const scorePanel = document.getElementById('score-panel');
 const randomPanel = document.getElementById('random-panel');
 const penToolbar = document.getElementById('pen-toolbar');
@@ -50,20 +51,103 @@ const scoreModal = document.getElementById('score-modal');
 const canvas = document.getElementById('overlay-canvas');
 const ctx = canvas.getContext('2d');
 
-const radius = 90;
-const angles = [-45, 45, 135, -135];
+const WHEEL_SIZE = 360;
+const WHEEL_CENTER = 180;
+const R_IN = 64;
+const R_OUT = 178;
+const SECTORS = 7;
 
+/* ==================== 生成 7 分区 SVG 轮盘 ==================== */
+function polarToCartesian(cx, cy, r, angleDeg) {
+  const rad = (angleDeg * Math.PI) / 180;
+  return { x: cx + r * Math.cos(rad), y: cy + r * Math.sin(rad) };
+}
+
+function buildWheelSvg() {
+  const step = 360 / SECTORS;
+  let html = `
+    <defs>
+      <linearGradient id="sectorGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+        <stop offset="0%" stop-color="#ffffff"/>
+        <stop offset="55%" stop-color="#f6f7f9"/>
+        <stop offset="100%" stop-color="#e9ecf2"/>
+      </linearGradient>
+      <radialGradient id="wheelGlow" cx="50%" cy="50%" r="50%">
+        <stop offset="70%" stop-color="#ffffff"/>
+        <stop offset="100%" stop-color="#eef1f6"/>
+      </radialGradient>
+    </defs>
+    <circle cx="180" cy="180" r="179" fill="url(#wheelGlow)"/>
+  `;
+
+  for (let i = 0; i < SECTORS; i++) {
+    const startDeg = -90 + i * step;
+    const endDeg = -90 + (i + 1) * step;
+
+    const p1 = polarToCartesian(WHEEL_CENTER, WHEEL_CENTER, R_OUT, startDeg);
+    const p2 = polarToCartesian(WHEEL_CENTER, WHEEL_CENTER, R_OUT, endDeg);
+    const p3 = polarToCartesian(WHEEL_CENTER, WHEEL_CENTER, R_IN, endDeg);
+    const p4 = polarToCartesian(WHEEL_CENTER, WHEEL_CENTER, R_IN, startDeg);
+
+    const path = `M ${p1.x} ${p1.y} A ${R_OUT} ${R_OUT} 0 0 1 ${p2.x} ${p2.y} L ${p3.x} ${p3.y} A ${R_IN} ${R_IN} 0 0 0 ${p4.x} ${p4.y} Z`;
+    html += `<path class="wheel-sector" data-idx="${i}" d="${path}"/>`;
+  }
+
+  // 外圈细描边
+  html += `<circle cx="180" cy="180" r="177.5" fill="none" stroke="rgba(255,255,255,0.9)" stroke-width="2"/>`;
+  wheelSvg.innerHTML = html;
+
+  // 扇区点击绑定到对应工具
+  wheelSvg.querySelectorAll('.wheel-sector').forEach((sec) => {
+    sec.addEventListener('click', () => {
+      const idx = Number(sec.dataset.idx);
+      const item = wheelItems[idx];
+      if (item) handleWheelAction(item.dataset.action);
+    });
+  });
+}
+
+// 根据 7 个扇区中心角度摆放图标与文字
+function positionWheelItems() {
+  const step = 360 / SECTORS;
+  const radius = 118;
+
+  wheelItems.forEach((item, index) => {
+    const centerDeg = -90 + (index + 0.5) * step;
+    const pos = polarToCartesian(WHEEL_CENTER, WHEEL_CENTER, radius, centerDeg);
+    item.style.left = `${pos.x}px`;
+    item.style.top = `${pos.y}px`;
+    item.style.transform = 'translate(-50%, -50%)';
+  });
+}
+
+buildWheelSvg();
+positionWheelItems();
+
+/* ==================== 更新悬浮球位置 ==================== */
 function updateOrbPosition() {
   orb.style.left = `${orbX}px`;
   orb.style.top = `${orbY}px`;
-  radialMenu.style.left = `${orbX}px`;
-  radialMenu.style.top = `${orbY}px`;
 }
 updateOrbPosition();
 
-/* ==================== 穿透状态集中控制 ==================== */
+// 计算轮盘弹出位置（靠边自动收进屏幕内）
+function updateWheelPosition() {
+  const orbCx = orbX + 32;
+  const orbCy = orbY + 32;
+  const half = WHEEL_SIZE / 2;
+  const pad = 8;
+
+  const cx = Math.max(half + pad, Math.min(window.innerWidth - half - pad, orbCx));
+  const cy = Math.max(half + pad, Math.min(window.innerHeight - half - pad, orbCy));
+
+  radialMenu.style.left = `${cx - half}px`;
+  radialMenu.style.top = `${cy - half}px`;
+}
+
+/* ==================== 穿透控制 ==================== */
 function setIgnoreMouse(ignore) {
-  if (currentMode === 'pen') return; // 画笔模式由 setPenMode 统一接管
+  if (currentMode === 'pen') return;
   if (isIgnoring === ignore) return;
   isIgnoring = ignore;
   window.orbAPI.setIgnoreMouseEvents(ignore, ignore ? { forward: true } : undefined);
@@ -80,15 +164,15 @@ function isPointInteractive(x, y) {
   if (pointerDownOnOrb || dragState || isMenuOpen) return true;
   if (!scoreModal.classList.contains('hidden')) return true;
 
-  // 给悬浮球加 24px 预触发热区，提前取消穿透，避免点击来不及
   if (isInsideEl(orb, x, y, 24)) return true;
+  if (isInsideEl(radialMenu, x, y, 8)) return true;
   if (isInsideEl(scorePanel, x, y, 8)) return true;
   if (isInsideEl(randomPanel, x, y, 8)) return true;
   if (isInsideEl(penToolbar, x, y, 8)) return true;
   return false;
 }
 
-/* ==================== 矢量画笔引擎 ==================== */
+/* ==================== 矢量画板引擎 ==================== */
 let strokes = [];
 let historyStack = [];
 let activeStroke = null;
@@ -108,6 +192,7 @@ window.addEventListener('resize', () => {
   orbX = Math.min(orbX, window.innerWidth - 74);
   orbY = Math.min(orbY, window.innerHeight - 74);
   updateOrbPosition();
+  if (isMenuOpen) updateWheelPosition();
 });
 
 function saveHistory() {
@@ -219,8 +304,7 @@ function renderCanvas() {
       ctx.strokeStyle = s.color;
       ctx.lineWidth = s.width * s.scale;
     }
-
-    if (s.points.length === 1) {
+if (s.points.length === 1) {
       const p = transformPoint(s, s.points[0], info);
       ctx.beginPath();
       ctx.arc(p.x, p.y, (s.width * s.scale) / 2, 0, Math.PI * 2);
@@ -240,8 +324,8 @@ function renderCanvas() {
 
   if (marquee) {
     ctx.save();
-    ctx.strokeStyle = '#4f8cff';
-    ctx.fillStyle = 'rgba(79,140,255,0.15)';
+    ctx.strokeStyle = '#3b82f6';
+    ctx.fillStyle = 'rgba(59,130,246,0.15)';
     ctx.lineWidth = 2;
     ctx.setLineDash([5, 5]);
     const x = Math.min(marquee.x1, marquee.x2);
@@ -258,7 +342,6 @@ function renderCanvas() {
     ctx.save();
     ctx.strokeStyle = '#fbbf24';
     ctx.lineWidth = 2;
-    ctx.setLineDash([]);
     ctx.strokeRect(sb.minX, sb.minY, sb.maxX - sb.minX, sb.maxY - sb.minY);
 
     const handles = [
@@ -281,7 +364,7 @@ function renderCanvas() {
     ctx.stroke();
     ctx.beginPath();
     ctx.arc(rotHandle.x, rotHandle.y, 7, 0, Math.PI * 2);
-    ctx.fillStyle = '#4f8cff';
+    ctx.fillStyle = '#3b82f6';
     ctx.fill();
     ctx.restore();
   }
@@ -389,6 +472,7 @@ canvas.addEventListener('mousemove', (e) => {
     renderCanvas();
     return;
   }
+
   if (transformMode && transformStart) {
     const dx = x - transformStart.mouseX;
     const dy = y - transformStart.mouseY;
@@ -471,7 +555,7 @@ canvas.addEventListener('mouseup', () => {
   }
 });
 
-/* ==================== 悬浮球拖拽与点击（修复版） ==================== */
+/* ==================== 悬浮球拖拽与点击 ==================== */
 orb.addEventListener('mouseenter', () => {
   if (currentMode !== 'pen') setIgnoreMouse(false);
 });
@@ -496,7 +580,6 @@ window.addEventListener('mousemove', (e) => {
   lastMouseX = e.clientX;
   lastMouseY = e.clientY;
 
-  // 1. 拖拽悬浮球
   if (dragState) {
     const totalDx = e.clientX - dragState.startX;
     const totalDy = e.clientY - dragState.startY;
@@ -519,9 +602,7 @@ window.addEventListener('mousemove', (e) => {
     setIgnoreMouse(false);
     return;
   }
-
-  // 2. 悬停穿透判断
-  if (currentMode !== 'pen') {
+if (currentMode !== 'pen') {
     const interactive = isPointInteractive(e.clientX, e.clientY);
     setIgnoreMouse(!interactive);
   }
@@ -545,58 +626,64 @@ window.addEventListener('blur', () => {
   pointerDownOnOrb = false;
 });
 
-/* ==================== 轮盘菜单（修复边缘越界与穿透） ==================== */
+/* ==================== 轮盘开关与动作 ==================== */
 function toggleRadialMenu(forceState) {
   const nextState = typeof forceState === 'boolean' ? forceState : !isMenuOpen;
   if (isMenuOpen === nextState) return;
   isMenuOpen = nextState;
 
   if (isMenuOpen) {
-    setIgnoreMouse(false); // 展开期间锁定不穿透，防止移向按钮时中断
+    setIgnoreMouse(false);
+    updateWheelPosition();
     radialMenu.classList.remove('hidden');
     requestAnimationFrame(() => {
       radialMenu.classList.add('active');
-      orb.style.transform = 'scale(0.8) rotate(45deg)';
-      orb.style.background = '#ef4444';
-
-      const centerX = orbX + 32;
-      const centerY = orbY + 32;
-      const btnRadius = 24;
-      const pad = 8;
-
-      radialItems.forEach((item, index) => {
-        const angle = angles[index] * (Math.PI / 180);
-        let targetX = centerX + Math.cos(angle) * radius;
-        let targetY = centerY + Math.sin(angle) * radius;
-
-        // 防止球靠边时按钮飞出屏幕
-        targetX = Math.max(btnRadius + pad, Math.min(window.innerWidth - btnRadius - pad, targetX));
-        targetY = Math.max(btnRadius + pad, Math.min(window.innerHeight - btnRadius - pad, targetY));
-
-        const dx = targetX - centerX;
-        const dy = targetY - centerY;
-        item.style.transform = `translate(${dx}px, ${dy}px) scale(1)`;
-      });
     });
+    orb.style.opacity = '0.25';
   } else {
     radialMenu.classList.remove('active');
-    orb.style.transform = 'scale(1) rotate(0deg)';
-    orb.style.background = 'linear-gradient(135deg, #4f8cff, #2d5bd1)';
-    radialItems.forEach((item) => { item.style.transform = `translate(0, 0) scale(0)`; });
-    setTimeout(() => { if (!isMenuOpen) radialMenu.classList.add('hidden'); }, 300);
-
+    orb.style.opacity = '1';
+    setTimeout(() => {
+      if (!isMenuOpen) radialMenu.classList.add('hidden');
+    }, 220);
     if (currentMode !== 'pen') {
       setIgnoreMouse(!isPointInteractive(lastMouseX, lastMouseY));
     }
   }
 }
 
-radialItems.forEach((btn) => {
-  btn.addEventListener('click', (e) => {
+wheelCenter.addEventListener('click', (e) => {
+  e.stopPropagation();
+  toggleRadialMenu(false);
+});
+
+function handleWheelAction(action) {
+  toggleRadialMenu(false);
+
+  if (action === 'normal') {
+    switchMode('normal');
+  } else if (action === 'pen') {
+    switchMode('pen');
+    setPenTool('pen');
+  } else if (action === 'eraser') {
+    switchMode('pen');
+    setPenTool('eraser');
+  } else if (action === 'score') {
+    switchMode('score');
+  } else if (action === 'random') {
+    switchMode('random');
+  } else if (action === 'select-box') {
+    switchMode('pen');
+    setPenTool('select');
+  } else if (action === 'undo') {
+    undo();
+  }
+}
+
+wheelItems.forEach((item) => {
+  item.addEventListener('click', (e) => {
     e.stopPropagation();
-    const mode = btn.dataset.mode;
-    toggleRadialMenu(false);
-    switchMode(mode);
+    handleWheelAction(item.dataset.action);
   });
 });
 
@@ -640,8 +727,6 @@ function enterPenMode() {
   canvas.classList.add('active');
   window.orbAPI.setPenMode(true);
   isIgnoring = false;
-  penTool = 'pen';
-  setPenToolActive('pen');
   renderCanvas();
 }
 
@@ -650,27 +735,26 @@ function exitPenModeVisual() {
   penToolbar.classList.add('hidden');
   if (currentMode === 'pen') {
     window.orbAPI.setPenMode(false);
-    isIgnoring = true; // 与 main.js 的 setPenMode(false) 保持同步
+    isIgnoring = true;
   }
   activeStroke = null;
   marquee = null;
   transformMode = null;
 }
-penToolbar.querySelectorAll('[data-pen]').forEach((btn) => {
-  btn.addEventListener('click', () => {
-    penTool = btn.dataset.pen;
-    setPenToolActive(penTool);
-    if (penTool !== 'select') selectedIds.clear();
-    canvas.classList.toggle('select-mode', penTool === 'select');
-    renderCanvas();
-  });
-});
 
-function setPenToolActive(tool) {
+function setPenTool(tool) {
+  penTool = tool;
   penToolbar.querySelectorAll('[data-pen]').forEach((b) => {
     b.classList.toggle('active', b.dataset.pen === tool);
   });
+  if (penTool !== 'select') selectedIds.clear();
+  canvas.classList.toggle('select-mode', penTool === 'select');
+  renderCanvas();
 }
+
+penToolbar.querySelectorAll('[data-pen]').forEach((btn) => {
+  btn.addEventListener('click', () => setPenTool(btn.dataset.pen));
+});
 
 /* ==================== 颜色与粗细控制 ==================== */
 const colorPicker = document.getElementById('color-picker');
@@ -750,7 +834,7 @@ function openScoreModal(id, name) {
   document.getElementById('modal-student-id').textContent = `学号：${id}`;
   document.getElementById('custom-delta').value = '';
   scoreModal.classList.remove('hidden');
-  setIgnoreMouse(false); // 弹窗全屏遮罩，必须保持交互
+  setIgnoreMouse(false);
 }
 
 function closeScoreModal() {
