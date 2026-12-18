@@ -1,32 +1,26 @@
 * { box-sizing: border-box; margin: 0; padding: 0; }
 html, body { width: 100%; height: 100%; overflow: hidden; background: transparent; font-family: "Microsoft YaHei", sans-serif; user-select: none; }
 
-/* 画布 */
 #overlay-canvas { position: fixed; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 1; }
 #overlay-canvas.active { pointer-events: auto; cursor: crosshair; }
+#overlay-canvas.select-mode { cursor: default; }
 
-/* 悬浮球 */
 .orb {
-  position: fixed; 
-  /* 初始位置由 JS 控制，这里写死一个默认防错 */
-  left: calc(100vw - 88px); 
-  top: calc(100vh - 88px);
-  width: 64px; height: 64px;
-  border-radius: 50%; background: linear-gradient(135deg, #4f8cff, #2d5bd1);
+  position: fixed;
+  left: calc(100vw - 88px); top: calc(100vh - 88px);
+  width: 64px; height: 64px; border-radius: 50%;
+  background: linear-gradient(135deg, #4f8cff, #2d5bd1);
   color: #fff; font-size: 26px; display: flex; align-items: center; justify-content: center;
   cursor: grab; box-shadow: 0 8px 28px rgba(45, 91, 209, .45); z-index: 100;
-  transition: transform .3s cubic-bezier(0.175, 0.885, 0.32, 1.275), background .3s; 
+  transition: transform .3s cubic-bezier(0.175, 0.885, 0.32, 1.275), background .3s;
   app-region: no-drag;
 }
 .orb:active { cursor: grabbing; }
 
-/* 轮盘菜单 */
-#radial-menu { 
-  position: fixed; 
-  /* 初始位置由 JS 控制，与悬浮球重合 */
-  left: calc(100vw - 88px); 
-  top: calc(100vh - 88px);
-  width: 64px; height: 64px; z-index: 90; pointer-events: none; 
+#radial-menu {
+  position: fixed;
+  left: calc(100vw - 88px); top: calc(100vh - 88px);
+  width: 64px; height: 64px; z-index: 90; pointer-events: none;
 }
 
 .radial-item {
@@ -43,7 +37,6 @@ html, body { width: 100%; height: 100%; overflow: hidden; background: transparen
 .radial-item .label { font-size: 10px; margin-top: -2px; }
 #radial-menu.active .radial-item { opacity: 1; }
 
-/* 通用面板 */
 .panel {
   position: fixed; z-index: 200; background: rgba(28, 30, 38, .96); color: #e8eaf0;
   border-radius: 14px; padding: 14px; box-shadow: 0 16px 48px rgba(0,0,0,.5);
@@ -51,30 +44,76 @@ html, body { width: 100%; height: 100%; overflow: hidden; background: transparen
 }
 .hidden { display: none !important; }
 
-/* 积分面板 */
-#score-panel { right: 24px; bottom: 100px; width: 340px; max-height: 70vh; display: flex; flex-direction: column; }
+#score-panel { right: 24px; bottom: 100px; width: 360px; max-height: 70vh; display: flex; flex-direction: column; }
 .panel-head { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
 .panel-head input { flex: 1; padding: 8px 12px; border-radius: 8px; border: 1px solid rgba(255,255,255,.15); background: rgba(0,0,0,.3); color: #fff; outline: none; }
 .panel-head button { background: transparent; border: none; color: #aaa; font-size: 16px; cursor: pointer; }
 .student-list { overflow-y: auto; flex: 1; }
-.student-row { display: flex; align-items: center; gap: 10px; padding: 9px 10px; border-radius: 9px; cursor: pointer; transition: background .15s; }
+.student-row {
+  display: flex; align-items: center; gap: 10px; padding: 9px 10px;
+  border-radius: 9px; cursor: pointer; transition: background .15s;
+}
 .student-row:hover { background: rgba(255,255,255,.07); }
-.avatar { width: 36px; height: 36px; border-radius: 50%; background: linear-gradient(135deg, #f59e0b, #ef4444); display: flex; align-items: center; justify-content: center; font-size: 14px; font-weight: 700; flex-shrink: 0; }
+.avatar {
+  width: 36px; height: 36px; border-radius: 50%;
+  background: linear-gradient(135deg, #f59e0b, #ef4444);
+  display: flex; align-items: center; justify-content: center;
+  font-size: 14px; font-weight: 700; flex-shrink: 0;
+}
 .stu-info { flex: 1; }
 .stu-name { font-size: 14px; }
 .stu-id { font-size: 11px; color: #888; }
-.stu-score { font-size: 13px; color: #4ade80; font-weight: 600; }
+.stu-score { font-size: 12px; color: #4ade80; font-weight: 600; text-align: right; }
 
-/* 随机选人 */
+/* 加分弹窗 */
+.modal {
+  position: fixed; inset: 0; z-index: 300;
+  background: rgba(0,0,0,.5);
+  display: flex; align-items: center; justify-content: center;
+  app-region: no-drag;
+}
+.modal-box {
+  background: #1f222b; padding: 20px; border-radius: 14px;
+  width: 300px; color: #fff; text-align: center;
+  box-shadow: 0 12px 40px rgba(0,0,0,.6);
+}
+.modal-title { font-size: 18px; font-weight: bold; margin-bottom: 4px; }
+.modal-sub { font-size: 12px; color: #888; margin-bottom: 14px; }
+.quick-btns { display: flex; gap: 8px; justify-content: center; margin-bottom: 14px; }
+.quick-btns button {
+  flex: 1; padding: 8px 0; border-radius: 8px; border: none;
+  background: #4f8cff; color: #fff; font-weight: bold; cursor: pointer;
+}
+.quick-btns button:hover { background: #3b7aeb; }
+.custom-score { display: flex; gap: 8px; margin-bottom: 12px; }
+.custom-score input {
+  flex: 1; padding: 8px; border-radius: 8px;
+  border: 1px solid rgba(255,255,255,.2);
+  background: rgba(0,0,0,.3); color: #fff; outline: none;
+}
+.custom-score button {
+  padding: 8px 12px; border-radius: 8px; border: none;
+  background: #10b981; color: #fff; cursor: pointer;
+}
+.cancel-btn {
+  width: 100%; padding: 8px; border-radius: 8px; border: none;
+  background: rgba(255,255,255,.1); color: #ccc; cursor: pointer;
+}
+
 #random-panel { right: 24px; bottom: 100px; width: 280px; }
 #random-panel label { display: flex; align-items: center; gap: 8px; margin: 12px 0; font-size: 14px; }
 #random-panel input { width: 64px; padding: 6px 8px; border-radius: 6px; border: 1px solid rgba(255,255,255,.15); background: rgba(0,0,0,.3); color: #fff; text-align: center; }
 button.primary { width: 100%; padding: 10px; border-radius: 9px; border: none; background: #4f8cff; color: #fff; font-size: 14px; cursor: pointer; }
-button.primary:hover { background: #3b7aeb; }
 .pick-result { margin-top: 14px; text-align: center; font-size: 20px; font-weight: 700; color: #fbbf24; min-height: 30px; }
 
-/* 画笔工具条 */
-#pen-toolbar { left: 50%; bottom: 28px; transform: translateX(-50%); display: flex; gap: 8px; align-items: center; }
-#pen-toolbar button { padding: 8px 16px; border-radius: 9px; border: none; background: rgba(255,255,255,.1); color: #e8eaf0; font-size: 13px; cursor: pointer; }
+#pen-toolbar {
+  left: 50%; bottom: 28px; transform: translateX(-50%);
+  display: flex; gap: 8px; align-items: center;
+}
+#pen-toolbar button {
+  padding: 8px 14px; border-radius: 9px; border: none;
+  background: rgba(255,255,255,.1); color: #e8eaf0;
+  font-size: 13px; cursor: pointer; white-space: nowrap;
+}
 #pen-toolbar button.active { background: #4f8cff; color: #fff; }
-#exit-pen { background: rgba(239,68,68,.25) !important; color: #fca5a5 !important; }
+#pen-toolbar button.danger { background: rgba(239,68,68,.25); color: #fca5a5; }
