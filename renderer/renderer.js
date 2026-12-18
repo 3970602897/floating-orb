@@ -22,6 +22,10 @@ if (!window.orbAPI) {
 
 let currentMode = 'normal';
 let penTool = 'pen';
+let penColor = '#ff3b30';
+let penWidth = 4;
+let eraserWidth = 80; // 希沃白板风格大橡皮擦默认直径
+
 let students = [];
 let dragState = null;
 let isMenuOpen = false;
@@ -52,12 +56,12 @@ function updateOrbPosition() {
 updateOrbPosition();
 
 /* ==================== 矢量画笔引擎 ==================== */
-let strokes = [];          // 所有笔画对象
-let historyStack = [];     // 撤销栈
-let activeStroke = null;   // 当前正在画的笔画
+let strokes = [];
+let historyStack = [];
+let activeStroke = null;
 let selectedIds = new Set();
-let marquee = null;        // 框选矩形 {x1,y1,x2,y2}
-let transformMode = null;  // 'move' | 'scale' | 'rotate' | null
+let marquee = null;
+let transformMode = null;
 let transformStart = null;
 
 function fitCanvas() {
@@ -93,7 +97,6 @@ function clearAll() {
   renderCanvas();
 }
 
-// 计算单个笔画的局部边界与中心
 function getStrokeLocalInfo(s) {
   let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
   for (const p of s.points) {
@@ -107,7 +110,6 @@ function getStrokeLocalInfo(s) {
   return { minX, minY, maxX, maxY, cx, cy };
 }
 
-// 应用变换矩阵到点
 function transformPoint(s, p, info) {
   const dx = p.x - info.cx;
   const dy = p.y - info.cy;
@@ -121,7 +123,6 @@ function transformPoint(s, p, info) {
   };
 }
 
-// 获取笔画在世界坐标下的包围盒
 function getStrokeWorldBounds(s) {
   const info = getStrokeLocalInfo(s);
   const corners = [
@@ -141,7 +142,6 @@ function getStrokeWorldBounds(s) {
   return { minX, minY, maxX, maxY, cx: (minX + maxX) / 2, cy: (minY + maxY) / 2 };
 }
 
-// 获取选中集合的总包围盒
 function getSelectionBounds() {
   if (!selectedIds.size) return null;
   let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
@@ -205,7 +205,6 @@ function renderCanvas() {
     ctx.restore();
   }
 
-  // 绘制框选矩形
   if (marquee) {
     ctx.save();
     ctx.strokeStyle = '#4f8cff';
@@ -221,7 +220,6 @@ function renderCanvas() {
     ctx.restore();
   }
 
-  // 绘制选择框和手柄
   const sb = getSelectionBounds();
   if (sb && penTool === 'select') {
     ctx.save();
@@ -230,7 +228,6 @@ function renderCanvas() {
     ctx.setLineDash([]);
     ctx.strokeRect(sb.minX, sb.minY, sb.maxX - sb.minX, sb.maxY - sb.minY);
 
-    // 四角缩放手柄
     const handles = [
       { x: sb.minX, y: sb.minY },
       { x: sb.maxX, y: sb.minY },
@@ -244,7 +241,6 @@ function renderCanvas() {
       ctx.fill();
     });
 
-    // 顶部旋转手柄
     const rotHandle = { x: sb.cx, y: sb.minY - 28 };
     ctx.beginPath();
     ctx.moveTo(sb.cx, sb.minY);
@@ -258,7 +254,6 @@ function renderCanvas() {
   }
 }
 
-// 画笔与选择工具事件
 canvas.addEventListener('contextmenu', (e) => e.preventDefault());
 
 canvas.addEventListener('mousedown', (e) => {
@@ -266,14 +261,14 @@ canvas.addEventListener('mousedown', (e) => {
   e.preventDefault();
   const x = e.clientX, y = e.clientY;
 
-  // 右键快捷橡皮擦（在任何工具下均生效）
+  // 右键快捷橡皮擦：使用大号橡皮尺寸
   if (e.button === 2) {
     saveHistory();
     activeStroke = {
       id: Date.now() + Math.random(),
       type: 'eraser',
       color: '#000',
-      width: 28,
+      width: eraserWidth,
       points: [{ x, y }],
       tx: 0, ty: 0, scale: 1, rot: 0
     };
@@ -285,7 +280,6 @@ canvas.addEventListener('mousedown', (e) => {
   if (penTool === 'select') {
     const sb = getSelectionBounds();
     if (sb) {
-      // 1. 检查旋转手柄
       const rotH = { x: sb.cx, y: sb.minY - 28 };
       if (Math.hypot(x - rotH.x, y - rotH.y) < 14) {
         saveHistory();
@@ -298,7 +292,6 @@ canvas.addEventListener('mousedown', (e) => {
         return;
       }
 
-      // 2. 检查四角缩放手柄
       const corners = [
         { x: sb.minX, y: sb.minY },
         { x: sb.maxX, y: sb.minY },
@@ -309,18 +302,15 @@ canvas.addEventListener('mousedown', (e) => {
         if (Math.hypot(x - c.x, y - c.y) < 14) {
           saveHistory();
           transformMode = 'scale';
-          const startDist = Math.max(10, Math.hypot(x - sb.cx, y - sb.cy));
           transformStart = {
             mouseX: x, mouseY: y,
             gcx: sb.gcx, gcy: sb.gcy,
-            startDist,
             origStrokes: JSON.parse(JSON.stringify(strokes))
           };
           return;
         }
       }
 
-      // 3. 检查是否点在选区内（移动）
       if (x >= sb.minX && x <= sb.maxX && y >= sb.minY && y <= sb.maxY) {
         saveHistory();
         transformMode = 'move';
@@ -332,20 +322,18 @@ canvas.addEventListener('mousedown', (e) => {
       }
     }
 
-    // 4. 否则开始框选
     selectedIds.clear();
     marquee = { x1: x, y1: y, x2: x, y2: y };
     renderCanvas();
     return;
   }
 
-  // 普通画笔 / 橡皮擦工具
   saveHistory();
   activeStroke = {
     id: Date.now() + Math.random(),
     type: penTool === 'eraser' ? 'eraser' : 'pen',
-    color: '#ff3b30',
-    width: penTool === 'eraser' ? 28 : 4,
+    color: penColor,
+    width: penTool === 'eraser' ? eraserWidth : penWidth,
     points: [{ x, y }],
     tx: 0, ty: 0, scale: 1, rot: 0
   };
@@ -381,13 +369,13 @@ canvas.addEventListener('mousemove', (e) => {
         strokes[i].ty = transformStart.origStrokes[i].ty + dy;
       }
     } else if (transformMode === 'scale') {
-      const curDist = Math.max(10, Math.hypot(x - transformStart.mouseX + transformStart.mouseX, y - transformStart.mouseY + transformStart.mouseY));
-      // 用选区中心重新计算缩放比更准确，这里用当前鼠标到原选中心距离 / 起始距离
-      const curS = getSelectionBounds();
-      const centerX = curS ? (curS.minX + curS.maxX) / 2 : 0;
-      const distNow = Math.max(10, Math.hypot(x - transformStart.mouseX, y - transformStart.mouseY));
-      // 简化比例：基于鼠标移动增量缩放
-      const ratio = Math.max(0.2, 1 + (dx + dy) / 200);
+      const distStart = Math.max(
+        10,
+        Math.hypot(transformStart.mouseX - transformStart.gcx, transformStart.mouseY - transformStart.gcy)
+      );
+      const distNow = Math.max(10, Math.hypot(x - transformStart.gcx, y - transformStart.gcy));
+      const ratio = Math.max(0.2, distNow / distStart);
+
       for (let i = 0; i < strokes.length; i++) {
         if (!selectedIds.has(strokes[i].id)) continue;
         const orig = transformStart.origStrokes[i];
@@ -401,7 +389,10 @@ canvas.addEventListener('mousemove', (e) => {
         strokes[i].ty = newCy - info.cy;
       }
     } else if (transformMode === 'rotate') {
-      const origAngle = Math.atan2(transformStart.mouseY - transformStart.gcy, transformStart.mouseX - transformStart.gcx);
+      const origAngle = Math.atan2(
+        transformStart.mouseY - transformStart.gcy,
+        transformStart.mouseX - transformStart.gcx
+      );
       const curAngle = Math.atan2(y - transformStart.gcy, x - transformStart.gcx);
       const dAng = curAngle - origAngle;
 
@@ -577,11 +568,41 @@ function setPenToolActive(tool) {
   });
 }
 
+/* ==================== 颜色与粗细控制 ==================== */
+const colorPicker = document.getElementById('color-picker');
+document.querySelectorAll('.swatch').forEach((sw) => {
+  sw.addEventListener('click', () => {
+    penColor = sw.dataset.color;
+    colorPicker.value = penColor;
+    document.querySelectorAll('.swatch').forEach(b => b.classList.toggle('active', b === sw));
+  });
+});
+colorPicker.addEventListener('input', (e) => {
+  penColor = e.target.value;
+  document.querySelectorAll('.swatch').forEach(b =>
+    b.classList.toggle('active', b.dataset.color.toLowerCase() === penColor.toLowerCase())
+  );
+});
+
+const penWidthInput = document.getElementById('pen-width');
+const penWidthVal = document.getElementById('pen-width-val');
+penWidthInput.addEventListener('input', (e) => {
+  penWidth = Number(e.target.value);
+  penWidthVal.textContent = penWidth;
+});
+
+const eraserWidthInput = document.getElementById('eraser-width');
+const eraserWidthVal = document.getElementById('eraser-width-val');
+eraserWidthInput.addEventListener('input', (e) => {
+  eraserWidth = Number(e.target.value);
+  eraserWidthVal.textContent = eraserWidth;
+});
+
 document.getElementById('undo-btn').addEventListener('click', undo);
 document.getElementById('clear-btn').addEventListener('click', clearAll);
 document.getElementById('exit-pen').addEventListener('click', () => switchMode('normal'));
 
-/* ==================== 积分管理（学号搜索 + 快捷/自定义加分） ==================== */
+/* ==================== 积分管理 ==================== */
 async function loadStudents() {
   students = await window.orbAPI.loadStudents();
   if (!students.length) {
@@ -634,18 +655,4 @@ async function applyScore(delta) {
   renderStudentList(document.getElementById('search-input').value);
 }
 
-scoreModal.querySelectorAll('.quick-btns button').forEach((btn) => {
-  btn.addEventListener('click', () => applyScore(Number(btn.dataset.delta)));
-});
-
-document.getElementById('confirm-custom').addEventListener('click', () => {
-  const val = Number(document.getElementById('custom-delta').value);
-  if (Number.isFinite(val) && val !== 0) applyScore(val);
-});
-
-document.getElementById('close-modal').addEventListener('click', () => {
-  scoreModal.classList.add('hidden');
-});
-
-document.getElementById('search-input').addEventListener('input', (e) => renderStudentList(e.target.value));
-document.getElementById('close-score').addEventListener('click', () => switchMode('normal'));
+scoreModal.querySelectorAll('.quick-
