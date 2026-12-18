@@ -7,7 +7,6 @@ let penMode = false;
 
 const DATA_FILE = path.join(__dirname, 'data', 'students.json');
 
-// 开机自启设置
 function setupAutoLaunch() {
   const exeName = path.basename(process.execPath);
   app.setLoginItemSettings({
@@ -36,11 +35,10 @@ function createWindow() {
 
   win.once('ready-to-show', () => {
     win.showInactive();
-    win.setIgnoreMouseEvents(true, { forward: true }); // 默认全局穿透
+    win.setIgnoreMouseEvents(true, { forward: true });
   });
 }
 
-// 接收渲染层的穿透指令
 ipcMain.on('set-ignore-mouse-events', (_event, ignore, options) => {
   if (win && !win.isDestroyed()) {
     win.setIgnoreMouseEvents(ignore, options || { forward: true });
@@ -59,7 +57,6 @@ ipcMain.on('set-pen-mode', (_event, enabled) => {
   win.setIgnoreMouseEvents(!enabled, enabled ? {} : { forward: true });
 });
 
-// 数据读写
 function readStudents() {
   try { return JSON.parse(fs.readFileSync(DATA_FILE, 'utf8')); } catch { return []; }
 }
@@ -81,27 +78,46 @@ ipcMain.handle('add-score', (_e, { id, delta }) => {
   return list;
 });
 
-// 每日自动清算
-function settleDaily() {
+/* ==================== 每周四 24:00（即周五 00:00）清零 ==================== */
+function settleWeekly() {
   const list = readStudents();
-  list.forEach((s) => { s.todayScore = 0; });
+  list.forEach((s) => {
+    s.todayScore = 0; // 清零本周积分，累计积分保留
+  });
   writeStudents(list);
 }
-function scheduleDailySettlement() {
+
+function getNextThursdayMidnight() {
   const now = new Date();
-  const next = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 0, 0, 0);
-  const delay = next.getTime() - now.getTime();
+  const next = new Date(now);
+  // 周五是 day 5（周四24点即周五0点）
+  let daysUntilFriday = (5 - now.getDay() + 7) % 7;
+  if (daysUntilFriday === 0) {
+    // 如果今天就是周五，且已经过了0点，则等下周
+    daysUntilFriday = 7;
+  }
+  next.setDate(now.getDate() + daysUntilFriday);
+  next.setHours(0, 0, 0, 0);
+  return next;
+}
+
+function scheduleWeeklySettlement() {
+  const now = new Date();
+  const next = getNextThursdayMidnight();
+  const delay = Math.max(1000, next.getTime() - now.getTime());
+
   setTimeout(() => {
-    settleDaily();
+    settleWeekly();
     if (win && !win.isDestroyed()) win.webContents.send('daily-settled');
-    scheduleDailySettlement();
+    scheduleWeeklySettlement();
   }, delay);
 }
 
 app.whenReady().then(() => {
   setupAutoLaunch();
   createWindow();
-  scheduleDailySettlement();
+  scheduleWeeklySettlement();
+
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
   });
