@@ -39,9 +39,13 @@ function createWindow() {
   });
 }
 
+// 修复：区分 true/false 的参数传递，避免穿透状态异常
 ipcMain.on('set-ignore-mouse-events', (_event, ignore, options) => {
-  if (win && !win.isDestroyed()) {
-    win.setIgnoreMouseEvents(ignore, options || { forward: true });
+  if (!win || win.isDestroyed()) return;
+  if (ignore) {
+    win.setIgnoreMouseEvents(true, options || { forward: true });
+  } else {
+    win.setIgnoreMouseEvents(false);
   }
 });
 
@@ -54,7 +58,11 @@ ipcMain.on('window-drag', (_event, { dx, dy }) => {
 ipcMain.on('set-pen-mode', (_event, enabled) => {
   penMode = enabled;
   if (!win || win.isDestroyed()) return;
-  win.setIgnoreMouseEvents(!enabled, enabled ? {} : { forward: true });
+  if (enabled) {
+    win.setIgnoreMouseEvents(false);
+  } else {
+    win.setIgnoreMouseEvents(true, { forward: true });
+  }
 });
 
 function readStudents() {
@@ -78,24 +86,18 @@ ipcMain.handle('add-score', (_e, { id, delta }) => {
   return list;
 });
 
-/* ==================== 每周四 24:00（即周五 00:00）清零 ==================== */
+// 每周四 24:00（周五 00:00）清零
 function settleWeekly() {
   const list = readStudents();
-  list.forEach((s) => {
-    s.todayScore = 0; // 清零本周积分，累计积分保留
-  });
+  list.forEach((s) => { s.todayScore = 0; });
   writeStudents(list);
 }
 
 function getNextThursdayMidnight() {
   const now = new Date();
   const next = new Date(now);
-  // 周五是 day 5（周四24点即周五0点）
   let daysUntilFriday = (5 - now.getDay() + 7) % 7;
-  if (daysUntilFriday === 0) {
-    // 如果今天就是周五，且已经过了0点，则等下周
-    daysUntilFriday = 7;
-  }
+  if (daysUntilFriday === 0) daysUntilFriday = 7;
   next.setDate(now.getDate() + daysUntilFriday);
   next.setHours(0, 0, 0, 0);
   return next;
