@@ -58,14 +58,41 @@
   <div id="pick-result" class="pick-result"></div>
 </div>
 
-<!-- 画笔工具条（新增：选择、撤销、清除） -->
+<!-- 画笔工具条（新增颜色、笔粗、大橡皮） -->
 <div id="pen-toolbar" class="panel hidden">
-  <button data-pen="pen" class="active">✏️ 画笔</button>
-  <button data-pen="eraser">🧽 橡皮擦</button>
-  <button data-pen="select">🔲 选择</button>
-  <button id="undo-btn">↩️ 撤销</button>
-  <button id="clear-btn">🗑️ 清除全部</button>
-  <button id="exit-pen" class="danger">✕ 退出</button>
+  <div class="tool-row">
+    <button data-pen="pen" class="active">✏️ 画笔</button>
+    <button data-pen="eraser">🧽 橡皮擦</button>
+    <button data-pen="select">🔲 选择</button>
+    <button id="undo-btn">↩️ 撤销</button>
+    <button id="clear-btn">🗑️ 清除全部</button>
+    <button id="exit-pen" class="danger">✕ 退出</button>
+  </div>
+
+  <div class="style-row">
+    <div class="style-group">
+      <span class="style-label">颜色</span>
+      <div class="color-swatches">
+        <button type="button" class="swatch active" data-color="#ff3b30" style="background:#ff3b30"></button>
+        <button type="button" class="swatch" data-color="#000000" style="background:#000000"></button>
+        <button type="button" class="swatch" data-color="#2563eb" style="background:#2563eb"></button>
+        <button type="button" class="swatch" data-color="#16a34a" style="background:#16a34a"></button>
+        <button type="button" class="swatch" data-color="#f59e0b" style="background:#f59e0b"></button>
+        <button type="button" class="swatch" data-color="#ffffff" style="background:#ffffff"></button>
+      </div>
+      <input type="color" id="color-picker" value="#ff3b30" title="任意颜色" />
+    </div>
+
+    <div class="style-group">
+      <span class="style-label">笔粗 <b id="pen-width-val">4</b>px</span>
+      <input type="range" id="pen-width" min="1" max="30" value="4" />
+    </div>
+
+    <div class="style-group">
+      <span class="style-label">橡皮 <b id="eraser-width-val">80</b>px</span>
+      <input type="range" id="eraser-width" min="20" max="200" value="80" />
+    </div>
+  </div>
 </div>
 
 <script src="renderer.js"></script>
