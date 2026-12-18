@@ -24,12 +24,18 @@ let currentMode = 'normal';
 let penTool = 'pen';
 let penColor = '#ff3b30';
 let penWidth = 4;
-let eraserWidth = 80; // 希沃白板风格大橡皮擦默认直径
+let eraserWidth = 80;
 
 let students = [];
 let dragState = null;
 let isMenuOpen = false;
 let modalTargetId = null;
+
+// 穿透状态集中管理
+let isIgnoring = true;
+let pointerDownOnOrb = false;
+let lastMouseX = window.innerWidth - 56;
+let lastMouseY = window.innerHeight - 56;
 
 let orbX = window.innerWidth - 88;
 let orbY = window.innerHeight - 88;
@@ -54,6 +60,33 @@ function updateOrbPosition() {
   radialMenu.style.top = `${orbY}px`;
 }
 updateOrbPosition();
+
+/* ==================== 穿透状态集中控制 ==================== */
+function setIgnoreMouse(ignore) {
+  if (currentMode === 'pen') return; // 画笔模式由 setPenMode 统一接管
+  if (isIgnoring === ignore) return;
+  isIgnoring = ignore;
+  window.orbAPI.setIgnoreMouseEvents(ignore, ignore ? { forward: true } : undefined);
+}
+
+function isInsideEl(el, x, y, pad = 0) {
+  if (!el || el.classList.contains('hidden')) return false;
+  const r = el.getBoundingClientRect();
+  return x >= r.left - pad && x <= r.right + pad && y >= r.top - pad && y <= r.bottom + pad;
+}
+
+function isPointInteractive(x, y) {
+  if (currentMode === 'pen') return true;
+  if (pointerDownOnOrb || dragState || isMenuOpen) return true;
+  if (!scoreModal.classList.contains('hidden')) return true;
+
+  // 给悬浮球加 24px 预触发热区，提前取消穿透，避免点击来不及
+  if (isInsideEl(orb, x, y, 24)) return true;
+  if (isInsideEl(scorePanel, x, y, 8)) return true;
+  if (isInsideEl(randomPanel, x, y, 8)) return true;
+  if (isInsideEl(penToolbar, x, y, 8)) return true;
+  return false;
+}
 
 /* ==================== 矢量画笔引擎 ==================== */
 let strokes = [];
@@ -261,7 +294,6 @@ canvas.addEventListener('mousedown', (e) => {
   e.preventDefault();
   const x = e.clientX, y = e.clientY;
 
-  // 右键快捷橡皮擦：使用大号橡皮尺寸
   if (e.button === 2) {
     saveHistory();
     activeStroke = {
@@ -357,7 +389,6 @@ canvas.addEventListener('mousemove', (e) => {
     renderCanvas();
     return;
   }
-
   if (transformMode && transformStart) {
     const dx = x - transformStart.mouseX;
     const dy = y - transformStart.mouseY;
@@ -440,60 +471,111 @@ canvas.addEventListener('mouseup', () => {
   }
 });
 
-/* ==================== 悬浮球穿透控制 ==================== */
-function bindHoverPassThrough(el) {
-  el.addEventListener('mouseenter', () => {
-    if (currentMode === 'pen' || !el) return;
-    window.orbAPI.setIgnoreMouseEvents(false);
-  });
-  el.addEventListener('mouseleave', () => {
-    if (currentMode === 'pen') return;
-    window.orbAPI.setIgnoreMouseEvents(true, { forward: true });
-  });
-}
-[orb, radialMenu, scorePanel, randomPanel, penToolbar, scoreModal].forEach(bindHoverPassThrough);
+/* ==================== 悬浮球拖拽与点击（修复版） ==================== */
+orb.addEventListener('mouseenter', () => {
+  if (currentMode !== 'pen') setIgnoreMouse(false);
+});
 
-/* ==================== 悬浮球拖拽 ==================== */
 orb.addEventListener('mousedown', (e) => {
   if (e.button !== 0) return;
-  dragState = { startX: e.screenX, startY: e.screenY, moved: false };
+  e.preventDefault();
+  e.stopPropagation();
+  pointerDownOnOrb = true;
+  setIgnoreMouse(false);
+
+  dragState = {
+    startX: e.clientX,
+    startY: e.clientY,
+    lastX: e.clientX,
+    lastY: e.clientY,
+    moved: false
+  };
 });
 
 window.addEventListener('mousemove', (e) => {
-  if (!dragState) return;
-  const dx = e.screenX - dragState.startX;
-  const dy = e.screenY - dragState.startY;
-  if (Math.abs(dx) > 3 || Math.abs(dy) > 3) dragState.moved = true;
-  if (dragState.moved) {
-    orbX += dx;
-    orbY += dy;
-    orbX = Math.max(10, Math.min(window.innerWidth - 74, orbX));
-    orbY = Math.max(10, Math.min(window.innerHeight - 74, orbY));
-    updateOrbPosition();
-    dragState.startX = e.screenX;
-    dragState.startY = e.screenY;
+  lastMouseX = e.clientX;
+  lastMouseY = e.clientY;
+
+  // 1. 拖拽悬浮球
+  if (dragState) {
+    const totalDx = e.clientX - dragState.startX;
+    const totalDy = e.clientY - dragState.startY;
+    if (!dragState.moved && (Math.abs(totalDx) > 3 || Math.abs(totalDy) > 3)) {
+      dragState.moved = true;
+    }
+
+    if (dragState.moved) {
+      const dx = e.clientX - dragState.lastX;
+      const dy = e.clientY - dragState.lastY;
+      dragState.lastX = e.clientX;
+      dragState.lastY = e.clientY;
+
+      orbX += dx;
+      orbY += dy;
+      orbX = Math.max(10, Math.min(window.innerWidth - 74, orbX));
+      orbY = Math.max(10, Math.min(window.innerHeight - 74, orbY));
+      updateOrbPosition();
+    }
+    setIgnoreMouse(false);
+    return;
+  }
+
+  // 2. 悬停穿透判断
+  if (currentMode !== 'pen') {
+    const interactive = isPointInteractive(e.clientX, e.clientY);
+    setIgnoreMouse(!interactive);
   }
 });
 
-window.addEventListener('mouseup', () => {
+window.addEventListener('mouseup', (e) => {
   if (!dragState) return;
-  if (!dragState.moved) toggleRadialMenu();
+  const wasMoved = dragState.moved;
   dragState = null;
+  pointerDownOnOrb = false;
+
+  if (!wasMoved) {
+    toggleRadialMenu();
+  } else if (currentMode !== 'pen') {
+    setIgnoreMouse(!isPointInteractive(e.clientX, e.clientY));
+  }
 });
 
-function toggleRadialMenu() {
-  isMenuOpen = !isMenuOpen;
+window.addEventListener('blur', () => {
+  dragState = null;
+  pointerDownOnOrb = false;
+});
+
+/* ==================== 轮盘菜单（修复边缘越界与穿透） ==================== */
+function toggleRadialMenu(forceState) {
+  const nextState = typeof forceState === 'boolean' ? forceState : !isMenuOpen;
+  if (isMenuOpen === nextState) return;
+  isMenuOpen = nextState;
+
   if (isMenuOpen) {
+    setIgnoreMouse(false); // 展开期间锁定不穿透，防止移向按钮时中断
     radialMenu.classList.remove('hidden');
     requestAnimationFrame(() => {
       radialMenu.classList.add('active');
       orb.style.transform = 'scale(0.8) rotate(45deg)';
       orb.style.background = '#ef4444';
+
+      const centerX = orbX + 32;
+      const centerY = orbY + 32;
+      const btnRadius = 24;
+      const pad = 8;
+
       radialItems.forEach((item, index) => {
         const angle = angles[index] * (Math.PI / 180);
-        const x = Math.cos(angle) * radius;
-        const y = Math.sin(angle) * radius;
-        item.style.transform = `translate(${x}px, ${y}px) scale(1)`;
+        let targetX = centerX + Math.cos(angle) * radius;
+        let targetY = centerY + Math.sin(angle) * radius;
+
+        // 防止球靠边时按钮飞出屏幕
+        targetX = Math.max(btnRadius + pad, Math.min(window.innerWidth - btnRadius - pad, targetX));
+        targetY = Math.max(btnRadius + pad, Math.min(window.innerHeight - btnRadius - pad, targetY));
+
+        const dx = targetX - centerX;
+        const dy = targetY - centerY;
+        item.style.transform = `translate(${dx}px, ${dy}px) scale(1)`;
       });
     });
   } else {
@@ -502,19 +584,28 @@ function toggleRadialMenu() {
     orb.style.background = 'linear-gradient(135deg, #4f8cff, #2d5bd1)';
     radialItems.forEach((item) => { item.style.transform = `translate(0, 0) scale(0)`; });
     setTimeout(() => { if (!isMenuOpen) radialMenu.classList.add('hidden'); }, 300);
+
+    if (currentMode !== 'pen') {
+      setIgnoreMouse(!isPointInteractive(lastMouseX, lastMouseY));
+    }
   }
 }
 
 radialItems.forEach((btn) => {
-  btn.addEventListener('click', () => {
+  btn.addEventListener('click', (e) => {
+    e.stopPropagation();
     const mode = btn.dataset.mode;
-    toggleRadialMenu();
+    toggleRadialMenu(false);
     switchMode(mode);
   });
 });
 
 window.addEventListener('mousedown', (e) => {
-  if (isMenuOpen && !radialMenu.contains(e.target) && e.target !== orb) toggleRadialMenu();
+  lastMouseX = e.clientX;
+  lastMouseY = e.clientY;
+  if (isMenuOpen && !radialMenu.contains(e.target) && !orb.contains(e.target)) {
+    toggleRadialMenu(false);
+  }
 });
 
 /* ==================== 模式切换 ==================== */
@@ -522,9 +613,19 @@ function switchMode(mode) {
   exitPenModeVisual();
   hideAllPanels();
   currentMode = mode;
-  if (mode === 'pen') enterPenMode();
-  else if (mode === 'score') { scorePanel.classList.remove('hidden'); renderStudentList(); }
-  else if (mode === 'random') randomPanel.classList.remove('hidden');
+
+  if (mode === 'pen') {
+    enterPenMode();
+  } else if (mode === 'score') {
+    scorePanel.classList.remove('hidden');
+    renderStudentList();
+    setIgnoreMouse(false);
+  } else if (mode === 'random') {
+    randomPanel.classList.remove('hidden');
+    setIgnoreMouse(false);
+  } else {
+    setIgnoreMouse(!isPointInteractive(lastMouseX, lastMouseY));
+  }
 }
 
 function hideAllPanels() {
@@ -538,6 +639,7 @@ function enterPenMode() {
   penToolbar.classList.remove('hidden');
   canvas.classList.add('active');
   window.orbAPI.setPenMode(true);
+  isIgnoring = false;
   penTool = 'pen';
   setPenToolActive('pen');
   renderCanvas();
@@ -546,12 +648,14 @@ function enterPenMode() {
 function exitPenModeVisual() {
   canvas.classList.remove('active', 'select-mode');
   penToolbar.classList.add('hidden');
-  if (currentMode === 'pen') window.orbAPI.setPenMode(false);
+  if (currentMode === 'pen') {
+    window.orbAPI.setPenMode(false);
+    isIgnoring = true; // 与 main.js 的 setPenMode(false) 保持同步
+  }
   activeStroke = null;
   marquee = null;
   transformMode = null;
 }
-
 penToolbar.querySelectorAll('[data-pen]').forEach((btn) => {
   btn.addEventListener('click', () => {
     penTool = btn.dataset.pen;
@@ -646,13 +750,55 @@ function openScoreModal(id, name) {
   document.getElementById('modal-student-id').textContent = `学号：${id}`;
   document.getElementById('custom-delta').value = '';
   scoreModal.classList.remove('hidden');
+  setIgnoreMouse(false); // 弹窗全屏遮罩，必须保持交互
+}
+
+function closeScoreModal() {
+  scoreModal.classList.add('hidden');
+  modalTargetId = null;
+  if (currentMode !== 'pen') {
+    setIgnoreMouse(!isPointInteractive(lastMouseX, lastMouseY));
+  }
 }
 
 async function applyScore(delta) {
   if (!modalTargetId || !Number.isFinite(delta) || delta === 0) return;
   students = await window.orbAPI.addScore({ id: modalTargetId, delta });
-  scoreModal.classList.add('hidden');
+  closeScoreModal();
   renderStudentList(document.getElementById('search-input').value);
 }
 
-scoreModal.querySelectorAll('.quick-
+scoreModal.querySelectorAll('.quick-btns button').forEach((btn) => {
+  btn.addEventListener('click', () => applyScore(Number(btn.dataset.delta)));
+});
+
+document.getElementById('confirm-custom').addEventListener('click', () => {
+  const val = Number(document.getElementById('custom-delta').value);
+  if (Number.isFinite(val) && val !== 0) applyScore(val);
+});
+
+document.getElementById('close-modal').addEventListener('click', closeScoreModal);
+document.getElementById('search-input').addEventListener('input', (e) => renderStudentList(e.target.value));
+document.getElementById('close-score').addEventListener('click', () => switchMode('normal'));
+
+/* ==================== 随机选人 ==================== */
+document.getElementById('pick-btn').addEventListener('click', () => {
+  const resultEl = document.getElementById('pick-result');
+  if (!students.length) { resultEl.textContent = '暂无学生名单'; return; }
+  const count = Math.max(1, Math.min(5, parseInt(document.getElementById('pick-count').value, 10) || 1));
+  const pool = [...students];
+  for (let i = pool.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [pool[i], pool[j]] = [pool[j], pool[i]];
+  }
+  resultEl.textContent = pool.slice(0, Math.min(count, pool.length)).map((s) => s.name).join('、');
+});
+
+document.getElementById('close-random').addEventListener('click', () => switchMode('normal'));
+
+window.orbAPI.onDailySettled(async () => {
+  await loadStudents();
+  if (currentMode === 'score') renderStudentList();
+});
+
+loadStudents();
