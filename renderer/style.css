@@ -5,7 +5,7 @@ html, body { width: 100%; height: 100%; overflow: hidden; background: transparen
 #overlay-canvas.active { pointer-events: auto; cursor: crosshair; }
 #overlay-canvas.select-mode { cursor: default; }
 
-/* ==================== 悬浮球（白底霓虹光圈） ==================== */
+/* 悬浮球 */
 .orb {
   position: fixed;
   left: calc(100vw - 88px); top: calc(100vh - 88px);
@@ -31,7 +31,7 @@ html, body { width: 100%; height: 100%; overflow: hidden; background: transparen
 .orb-ai { font-size: 20px; font-weight: 800; letter-spacing: -1px; }
 .orb-spark { font-size: 9px; color: #9ca3af; transform: translateY(-4px); }
 
-/* ==================== 圆盘轮盘菜单 ==================== */
+/* 轮盘 */
 .radial-wheel {
   position: fixed;
   width: 360px; height: 360px;
@@ -44,17 +44,9 @@ html, body { width: 100%; height: 100%; overflow: hidden; background: transparen
   transform: scale(0.85);
   opacity: 0;
 }
-.radial-wheel.active {
-  transform: scale(1);
-  opacity: 1;
-}
-.wheel-svg {
-  width: 100%; height: 100%;
-  display: block;
-  border-radius: 50%;
-}
+.radial-wheel.active { transform: scale(1); opacity: 1; }
+.wheel-svg { width: 100%; height: 100%; display: block; border-radius: 50%; }
 
-/* 扇区悬停高亮 */
 .wheel-sector {
   fill: url(#sectorGrad);
   stroke: rgba(210, 215, 224, .75);
@@ -62,11 +54,8 @@ html, body { width: 100%; height: 100%; overflow: hidden; background: transparen
   transition: fill .15s ease;
   cursor: pointer;
 }
-.wheel-sector:hover {
-  fill: #e6efff;
-}
+.wheel-sector:hover { fill: #e6efff; }
 
-/* 中心 AI 按钮 */
 .wheel-center {
   position: absolute;
   left: 50%; top: 50%;
@@ -91,7 +80,6 @@ html, body { width: 100%; height: 100%; overflow: hidden; background: transparen
 .center-ai { font-size: 40px; font-weight: 800; letter-spacing: -2px; }
 .center-spark { font-size: 16px; color: #9ca3af; transform: translateY(-8px); }
 
-/* 轮盘工具项 */
 .wheel-item {
   position: absolute;
   left: 50%; top: 50%;
@@ -104,24 +92,14 @@ html, body { width: 100%; height: 100%; overflow: hidden; background: transparen
   color: #747982;
   cursor: pointer;
   z-index: 4;
-  transform-origin: center;
-  transition: color .15s ease, transform .15s ease;
+  transition: color .15s ease;
 }
-.wheel-item:hover {
-  color: #2563eb;
-}
-.item-icon {
-  width: 32px; height: 32px;
-  display: flex; align-items: center; justify-content: center;
-}
+.wheel-item:hover { color: #2563eb; }
+.item-icon { width: 32px; height: 32px; display: flex; align-items: center; justify-content: center; }
 .item-icon svg { width: 28px; height: 28px; }
-.item-label {
-  font-size: 15px;
-  font-weight: 500;
-  white-space: nowrap;
-}
+.item-label { font-size: 15px; font-weight: 500; white-space: nowrap; }
 
-/* ==================== 面板通用 ==================== */
+/* 面板通用 */
 .panel {
   position: fixed; z-index: 200;
   background: rgba(255, 255, 255, .96);
@@ -134,6 +112,41 @@ html, body { width: 100%; height: 100%; overflow: hidden; background: transparen
   app-region: no-drag;
 }
 .hidden { display: none !important; }
+
+/* 摄像头选择弹窗 */
+.camera-modal-box { width: 320px; }
+.camera-options { display: flex; flex-direction: column; gap: 10px; margin-bottom: 14px; }
+.camera-option {
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: 4px; padding: 14px; border-radius: 12px; border: 1px solid #e5e7eb;
+  background: #f9fafb; color: #111827; font-size: 15px; font-weight: 600;
+  cursor: pointer; transition: all .15s;
+}
+.camera-option:hover { background: #eff6ff; border-color: #93c5fd; color: #2563eb; }
+.cam-icon { font-size: 24px; }
+.cam-hint { font-size: 11px; color: #9ca3af; font-weight: 400; }
+
+/* 前置摄像头预览窗 */
+.camera-preview {
+  position: fixed; right: 24px; bottom: 100px;
+  width: 320px;
+  background: #111827; color: #fff;
+  border-radius: 14px; overflow: hidden;
+  box-shadow: 0 16px 48px rgba(0,0,0,.45);
+  z-index: 250;
+  app-region: no-drag;
+}
+.camera-preview-head {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 8px 12px; background: rgba(255,255,255,.1); font-size: 13px;
+}
+.camera-preview-head button {
+  background: transparent; border: none; color: #fff; font-size: 16px; cursor: pointer;
+}
+#camera-video {
+  width: 100%; height: 220px; object-fit: cover; display: block; background: #000;
+  transform: scaleX(-1); /* 前置摄像头镜像更自然 */
+}
 
 /* 积分面板 */
 #score-panel { right: 24px; bottom: 100px; width: 360px; max-height: 70vh; display: flex; flex-direction: column; }
@@ -206,7 +219,7 @@ button.primary { width: 100%; padding: 10px; border-radius: 9px; border: none; b
 button.primary:hover { background: #2563eb; }
 .pick-result { margin-top: 14px; text-align: center; font-size: 20px; font-weight: 700; color: #f59e0b; min-height: 30px; }
 
-/* 画笔工具条（白底浅灰） */
+/* 画笔工具条 */
 #pen-toolbar {
   left: 50%; bottom: 20px; transform: translateX(-50%);
   display: flex; flex-direction: column; gap: 10px;
