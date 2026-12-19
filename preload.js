@@ -14,6 +14,12 @@ contextBridge.exposeInMainWorld('orbAPI', {
   clearDocumentCamera: () => ipcRenderer.invoke('clear-document-camera'),
   launchDocumentCamera: () => ipcRenderer.invoke('launch-document-camera'),
 
+  getWhiteboardApp: () => ipcRenderer.invoke('get-whiteboard-app'),
+  chooseWhiteboardApp: () => ipcRenderer.invoke('choose-whiteboard-app'),
+  clearWhiteboardApp: () => ipcRenderer.invoke('clear-whiteboard-app'),
+  launchWhiteboardApp: () => ipcRenderer.invoke('launch-whiteboard-app'),
+  autoClickWhiteboardEnter: () => ipcRenderer.invoke('auto-click-whiteboard-enter'),
+
   aiVisionPick: (payload) => ipcRenderer.invoke('ai-vision-pick', payload),
 
   onDailySettled: (cb) => ipcRenderer.on('daily-settled', cb),
