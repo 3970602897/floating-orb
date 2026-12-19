@@ -20,6 +20,11 @@ if (!window.orbAPI) {
     chooseDocumentCamera: async () => null,
     clearDocumentCamera: async () => true,
     launchDocumentCamera: async () => ({ ok: false, needChoose: true }),
+    getWhiteboardApp: async () => '',
+    chooseWhiteboardApp: async () => null,
+    clearWhiteboardApp: async () => true,
+    launchWhiteboardApp: async () => ({ ok: false, needChoose: true }),
+    autoClickWhiteboardEnter: async () => ({ ok: true, clicked: false }),
     aiVisionPick: async () => ({ ok: false, error: '网页版不支持' }),
     onDailySettled: () => {}
   };
@@ -52,6 +57,9 @@ let pickedFaceIndex = -1;
 let faceApiReady = false;
 let faceApiLoading = false;
 
+let wbTimer = null;
+let wbCancelled = false;
+
 const orb = document.getElementById('orb');
 const radialMenu = document.getElementById('radial-menu');
 const wheelSvg = document.getElementById('wheel-svg');
@@ -71,6 +79,8 @@ const cameraMirror = document.getElementById('camera-mirror');
 const aiPickBanner = document.getElementById('ai-pick-banner');
 const aiStatusText = document.getElementById('ai-status-text');
 const aiConfigModal = document.getElementById('ai-config-modal');
+const whiteboardToast = document.getElementById('whiteboard-toast');
+const wbToastClose = document.getElementById('wb-toast-close');
 const canvas = document.getElementById('overlay-canvas');
 const ctx = canvas.getContext('2d');
 
@@ -78,14 +88,14 @@ const WHEEL_SIZE = 360;
 const WHEEL_CENTER = 180;
 const R_IN = 64;
 const R_OUT = 178;
-const SECTORS = 7;
+const SECTORS = 8;
 
 function formatScore(n) {
   const v = Number(n || 0);
   return v > 0 ? `+${v}` : `${v}`;
 }
 
-/* ==================== 轮盘 SVG ==================== */
+/* ==================== 轮盘 SVG（8分区） ==================== */
 function polarToCartesian(cx, cy, r, angleDeg) {
   const rad = (angleDeg * Math.PI) / 180;
   return { x: cx + r * Math.cos(rad), y: cy + r * Math.sin(rad) };
@@ -184,6 +194,7 @@ function isPointInteractive(x, y) {
   if (!cameraChoice.classList.contains('hidden')) return true;
   if (!cameraPreview.classList.contains('hidden')) return true;
   if (!aiConfigModal.classList.contains('hidden')) return true;
+  if (!whiteboardToast.classList.contains('hidden')) return true;
 
   if (isInsideEl(orb, x, y, 24)) return true;
   if (isInsideEl(radialMenu, x, y, 8)) return true;
@@ -697,6 +708,8 @@ function handleWheelAction(action) {
     switchMode('random');
   } else if (action === 'camera') {
     openCameraChoice();
+  } else if (action === 'whiteboard') {
+    startWhiteboardFlow();
   } else if (action === 'undo') {
     undo();
   }
@@ -715,6 +728,69 @@ window.addEventListener('mousedown', (e) => {
   if (isMenuOpen && !radialMenu.contains(e.target) && !orb.contains(e.target)) {
     toggleRadialMenu(false);
   }
+});
+
+/* ==================== 白板流程 ==================== */
+async function startWhiteboardFlow(forceChoose = false) {
+  hideAllPanels();
+  currentMode = 'normal';
+
+  let wbPath = await window.orbAPI.getWhiteboardApp();
+  if (forceChoose || !wbPath) {
+    wbPath = await window.orbAPI.chooseWhiteboardApp();
+    if (!wbPath) return;
+  }
+
+  wbCancelled = false;
+  whiteboardToast.classList.remove('hidden');
+  setIgnoreMouse(false);
+
+  const launchRes = await window.orbAPI.launchWhiteboardApp();
+  if (launchRes && launchRes.needChoose) {
+    const picked = await window.orbAPI.chooseWhiteboardApp();
+    if (!picked) {
+      stopWhiteboardFlow();
+      return;
+    }
+    const retry = await window.orbAPI.launchWhiteboardApp();
+    if (!retry.ok) {
+      stopWhiteboardFlow();
+      alert('启动白板程序失败：' + (retry.error || '未知错误'));
+      return;
+    }
+  } else if (launchRes && !launchRes.ok) {
+    stopWhiteboardFlow();
+    alert('启动白板程序失败：' + (launchRes.error || '未知错误'));
+    return;
+  }
+
+  if (wbTimer) clearTimeout(wbTimer);
+  wbTimer = setTimeout(async () => {
+    if (wbCancelled) return;
+    try {
+      await window.orbAPI.autoClickWhiteboardEnter();
+    } catch (err) {
+      console.warn('autoClickWhiteboardEnter failed:', err);
+    }
+    stopWhiteboardFlow(false);
+  }, 3000);
+}
+
+function stopWhiteboardFlow(restorePassThrough = true) {
+  wbCancelled = true;
+  if (wbTimer) {
+    clearTimeout(wbTimer);
+    wbTimer = null;
+  }
+  whiteboardToast.classList.add('hidden');
+  if (restorePassThrough && currentMode !== 'pen') {
+    setIgnoreMouse(!isPointInteractive(lastMouseX, lastMouseY));
+  }
+}
+
+wbToastClose.addEventListener('click', (e) => {
+  e.stopPropagation();
+  stopWhiteboardFlow(true);
 });
 
 /* ==================== 摄像头功能 ==================== */
@@ -1484,89 +1560,4 @@ function renderStudentList(keyword = '') {
 
   listEl.querySelectorAll('.student-row').forEach((row) => {
     row.addEventListener('click', () => {
-      openScoreModal(row.dataset.id, row.dataset.name);
-    });
-  });
-}
-
-function openScoreModal(id, name) {
-  modalTargetId = id;
-  document.getElementById('modal-student-name').textContent = name;
-  document.getElementById('modal-student-id').textContent = `学号：${id}`;
-
-  const stu = students.find(s => String(s.id) === String(id));
-  const today = Number(stu?.todayScore || 0);
-  const total = Number(stu?.totalScore || 0);
-  const scoreEl = document.getElementById('modal-student-score');
-  if (scoreEl) {
-    scoreEl.textContent = `当前：本周 ${formatScore(today)} / 累计 ${formatScore(total)}`;
-  }
-
-  document.getElementById('custom-delta').value = '';
-  scoreModal.classList.remove('hidden');
-  setIgnoreMouse(false);
-}
-
-function closeScoreModal() {
-  scoreModal.classList.add('hidden');
-  modalTargetId = null;
-  if (currentMode !== 'pen') setIgnoreMouse(!isPointInteractive(lastMouseX, lastMouseY));
-}
-
-async function applyScore(delta) {
-  const d = Number(delta);
-  if (!modalTargetId || !Number.isFinite(d) || d === 0) return;
-
-  try {
-    const updated = await window.orbAPI.addScore({ id: modalTargetId, delta: d });
-    if (Array.isArray(updated) && updated.length) {
-      students = updated;
-    } else {
-      const s = students.find(x => String(x.id) === String(modalTargetId));
-      if (s) {
-        s.todayScore = Number(s.todayScore || 0) + d;
-        s.totalScore = Number(s.totalScore || 0) + d;
-      }
-    }
-  } catch (err) {
-    console.error('addScore error:', err);
-  }
-
-  closeScoreModal();
-  renderStudentList(document.getElementById('search-input').value);
-}
-
-scoreModal.querySelectorAll('.quick-btns button').forEach((btn) => {
-  btn.addEventListener('click', () => applyScore(Number(btn.dataset.delta)));
-});
-
-document.getElementById('confirm-custom').addEventListener('click', () => {
-  const val = Number(document.getElementById('custom-delta').value);
-  if (Number.isFinite(val) && val !== 0) applyScore(val);
-});
-
-document.getElementById('close-modal').addEventListener('click', closeScoreModal);
-document.getElementById('search-input').addEventListener('input', (e) => renderStudentList(e.target.value));
-document.getElementById('close-score').addEventListener('click', () => switchMode('normal'));
-
-/* ==================== 随机选人 ==================== */
-document.getElementById('pick-btn').addEventListener('click', () => {
-  const resultEl = document.getElementById('pick-result');
-  if (!students.length) { resultEl.textContent = '暂无学生名单'; return; }
-  const count = Math.max(1, Math.min(5, parseInt(document.getElementById('pick-count').value, 10) || 1));
-  const pool = [...students];
-  for (let i = pool.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
-    [pool[i], pool[j]] = [pool[j], pool[i]];
-  }
-  resultEl.textContent = pool.slice(0, Math.min(count, pool.length)).map((s) => s.name).join('、');
-});
-
-document.getElementById('close-random').addEventListener('click', () => switchMode('normal'));
-
-window.orbAPI.onDailySettled(async () => {
-  await loadStudents();
-  if (currentMode === 'score') renderStudentList();
-});
-
-loadStudents();
+      openScoreModal(row.dataset.id, row.dat
