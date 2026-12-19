@@ -3,21 +3,19 @@ const path = require('path');
 const fs = require('fs');
 const { spawn } = require('child_process');
 
-// ==================== 单实例锁：保证只有一个进程 ====================
+// ==================== 单实例锁 ====================
 const gotTheLock = app.requestSingleInstanceLock();
 
 if (!gotTheLock) {
-  // 已经有实例在运行，当前进程直接退出
   app.quit();
 } else {
   app.on('second-instance', () => {
-    // 用户再次双击 exe：销毁所有旧窗口，重新创建一个新悬浮球
     BrowserWindow.getAllWindows().forEach((w) => {
       if (!w.isDestroyed()) w.destroy();
     });
     win = null;
     penMode = false;
-    createWindow();
+    if (app.isReady()) createWindow();
   });
 }
 
@@ -58,11 +56,12 @@ function createWindow() {
     },
   });
 
-  // 允许摄像头权限
-  win.webContents.session.setPermissionRequestHandler((_wc, permission, callback) => {
-    callback(permission === 'media');
+  const ses = win.webContents.session;
+  ses.setPermissionRequestHandler((_wc, permission, callback) => {
+    if (permission === 'media') return callback(true);
+    callback(false);
   });
-  win.webContents.session.setPermissionCheckHandler((_wc, permission) => {
+  ses.setPermissionCheckHandler((_wc, permission) => {
     return permission === 'media';
   });
 
@@ -186,7 +185,7 @@ ipcMain.handle('launch-document-camera', async () => {
   const exePath = cfg.documentCameraPath;
   if (!exePath) return { ok: false, needChoose: true };
   if (!fs.existsSync(exePath)) {
-    return { ok: false, needChoose: true, error: '程序路径不存在' };
+    return { ok: false, needChoose: true, error: '程序路径不存在，请重新选择' };
   }
   try {
     const child = spawn(exePath, [], {
@@ -196,6 +195,83 @@ ipcMain.handle('launch-document-camera', async () => {
     });
     child.unref();
     return { ok: true, path: exePath };
+  } catch (err) {
+    return { ok: false, error: String(err) };
+  }
+});
+
+/* ==================== 多模态 AI 选人接口代理 ==================== */
+ipcMain.handle('ai-vision-pick', async (_e, payload) => {
+  try {
+    const { endpoint, apiKey, model, imageBase64 } = payload || {};
+    if (!endpoint || !apiKey) {
+      return { ok: false, error: '未配置 AI 接口' };
+    }
+
+    const prompt = [
+      '你是课堂摄像头选人助手。请观察图片中的人脸，找出画面里所有清晰可见的人，',
+      '随机挑选其中一个人。返回严格 JSON，不要 markdown 代码块：',
+      '{"count": 人数, "pickedIndex": 选中的序号(从1开始), "box": {"x": 0-1, "y": 0-1, "w": 0-1, "h": 0-1}, "desc": "简短描述选中的人的位置（如左一、中间）"}',
+      '其中 box 为归一化坐标，x,y 是左上角，w,h 是宽高。'
+    ].join('');
+
+    const body = {
+      model: model || 'gpt-4o-mini',
+      messages: [
+        {
+          role: 'user',
+          content: [
+            { type: 'text', text: prompt },
+            { type: 'image_url', image_url: { url: imageBase64 } },
+          ],
+        },
+      ],
+      temperature: 0.7,
+      max_tokens: 300,
+    };
+
+    const resp = await fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': `Bearer ${apiKey}`,
+      },
+      body: JSON.stringify(body),
+    });
+
+    const text = await resp.text();
+    if (!resp.ok) {
+      return { ok: false, error: `HTTP ${resp.status}: ${text.slice(0, 300)}` };
+    }
+
+    let data;
+    try {
+      data = JSON.parse(text);
+    } catch {
+      return { ok: false, error: '接口返回非 JSON' };
+    }
+
+    const content =
+      data?.choices?.[0]?.message?.content ||
+      data?.output?.text ||
+      data?.result ||
+      '';
+
+    let parsed = null;
+    if (typeof content === 'string') {
+      const m = content.match(/\{[\s\S]*\}/);
+      if (m) {
+        try { parsed = JSON.parse(m[0]); } catch {}
+      }
+    } else if (typeof content === 'object') {
+      parsed = content;
+    }
+
+    if (!parsed) {
+      return { ok: false, error: 'AI 返回内容无法解析为 JSON', raw: content };
+    }
+
+    return { ok: true, data: parsed };
   } catch (err) {
     return { ok: false, error: String(err) };
   }
@@ -243,7 +319,5 @@ if (gotTheLock) {
     });
   });
 
-  app.on('window-all-closed', () => {
-    // 销毁旧窗口准备重建时，不退出应用
-  });
+  app.on('window-all-closed', () => {});
 }
