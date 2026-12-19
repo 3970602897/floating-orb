@@ -165,20 +165,32 @@
   <div id="student-list" class="student-list"></div>
 </div>
 
-<!-- 加分弹窗 -->
+<!-- 加分/扣分弹窗 -->
 <div id="score-modal" class="modal hidden">
-  <div class="modal-box">
+  <div class="modal-box score-modal-box">
     <div class="modal-title" id="modal-student-name">学生姓名</div>
     <div class="modal-sub" id="modal-student-id">学号</div>
+    <div class="modal-current" id="modal-student-score">当前：本周 +0 / 累计 +0</div>
+
+    <div class="score-section-label">加分奖励</div>
     <div class="quick-btns">
       <button data-delta="1">+1分</button>
       <button data-delta="2">+2分</button>
       <button data-delta="3">+3分</button>
       <button data-delta="5">+5分</button>
     </div>
+
+    <div class="score-section-label deduct-label">扣分惩罚</div>
+    <div class="quick-btns deduct-btns">
+      <button data-delta="-1">-1分</button>
+      <button data-delta="-2">-2分</button>
+      <button data-delta="-3">-3分</button>
+      <button data-delta="-5">-5分</button>
+    </div>
+
     <div class="custom-score">
-      <input id="custom-delta" type="number" placeholder="自定义分值" />
-      <button id="confirm-custom">确定加分</button>
+      <input id="custom-delta" type="number" placeholder="自定义分值（负数为扣分）" />
+      <button id="confirm-custom">确定</button>
     </div>
     <button id="close-modal" class="cancel-btn">取消</button>
   </div>
