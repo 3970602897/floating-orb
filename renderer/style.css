@@ -5,6 +5,45 @@ html, body { width: 100%; height: 100%; overflow: hidden; background: transparen
 #overlay-canvas.active { pointer-events: auto; cursor: crosshair; }
 #overlay-canvas.select-mode { cursor: default; }
 
+/* ==================== 顶部提示型弹窗（白板） ==================== */
+.wb-toast {
+  position: fixed;
+  top: 18px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 400;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 14px;
+  border-radius: 12px;
+  background: rgba(239, 246, 255, 0.98);
+  border: 1px solid #93c5fd;
+  color: #1e3a8a;
+  font-size: 13px;
+  font-weight: 600;
+  box-shadow: 0 10px 30px rgba(37, 99, 235, 0.18);
+  backdrop-filter: blur(12px);
+  app-region: no-drag;
+  white-space: nowrap;
+}
+.wb-toast-icon { font-size: 16px; }
+.wb-toast-close {
+  border: none;
+  background: rgba(59, 130, 246, 0.12);
+  color: #1d4ed8;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: bold;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.wb-toast-close:hover { background: rgba(59, 130, 246, 0.25); }
+
 .orb {
   position: fixed;
   left: calc(100vw - 88px); top: calc(100vh - 88px);
@@ -95,7 +134,7 @@ html, body { width: 100%; height: 100%; overflow: hidden; background: transparen
 .wheel-item:hover { color: #2563eb; }
 .item-icon { width: 32px; height: 32px; display: flex; align-items: center; justify-content: center; }
 .item-icon svg { width: 28px; height: 28px; }
-.item-label { font-size: 15px; font-weight: 500; white-space: nowrap; }
+.item-label { font-size: 14px; font-weight: 500; white-space: nowrap; }
 
 .panel {
   position: fixed; z-index: 200;
@@ -296,7 +335,6 @@ html, body { width: 100%; height: 100%; overflow: hidden; background: transparen
 .stu-id { font-size: 11px; color: #9ca3af; }
 .stu-score { font-size: 12px; color: #10b981; font-weight: 600; text-align: right; }
 
-/* 弹窗 */
 .modal {
   position: fixed; inset: 0; z-index: 300;
   background: rgba(0,0,0,.35);
