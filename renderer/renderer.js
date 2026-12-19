@@ -80,6 +80,11 @@ const R_IN = 64;
 const R_OUT = 178;
 const SECTORS = 7;
 
+function formatScore(n) {
+  const v = Number(n || 0);
+  return v > 0 ? `+${v}` : `${v}`;
+}
+
 /* ==================== 轮盘 SVG ==================== */
 function polarToCartesian(cx, cy, r, angleDeg) {
   const rad = (angleDeg * Math.PI) / 180;
@@ -338,7 +343,8 @@ function renderCanvas() {
     }
     ctx.restore();
   }
-if (marquee) {
+
+  if (marquee) {
     ctx.save();
     ctx.strokeStyle = '#3b82f6';
     ctx.fillStyle = 'rgba(59,130,246,0.15)';
@@ -546,6 +552,7 @@ canvas.addEventListener('mousemove', (e) => {
     renderCanvas();
   }
 });
+
 canvas.addEventListener('mouseup', () => {
   activeStroke = null;
   transformMode = null;
@@ -996,7 +1003,8 @@ function detectFacesLocalBySkin() {
   const vw = cameraVideo.videoWidth;
   const vh = cameraVideo.videoHeight;
   if (!vw || !vh) return [];
-const sw = 160;
+
+  const sw = 160;
   const sh = Math.max(60, Math.round(sw * vh / vw));
   const off = document.createElement('canvas');
   off.width = sw;
@@ -1396,6 +1404,7 @@ function setPenTool(tool) {
   canvas.classList.toggle('select-mode', penTool === 'select');
   renderCanvas();
 }
+
 penToolbar.querySelectorAll('[data-pen]').forEach((btn) => {
   btn.addEventListener('click', () => setPenTool(btn.dataset.pen));
 });
@@ -1434,7 +1443,7 @@ document.getElementById('undo-btn').addEventListener('click', undo);
 document.getElementById('clear-btn').addEventListener('click', clearAll);
 document.getElementById('exit-pen').addEventListener('click', () => switchMode('normal'));
 
-/* ==================== 积分管理 ==================== */
+/* ==================== 积分管理（含加分与扣分） ==================== */
 async function loadStudents() {
   students = await window.orbAPI.loadStudents();
   if (!Array.isArray(students)) students = [];
@@ -1456,15 +1465,22 @@ function renderStudentList(keyword = '') {
     (s) => String(s.id).toLowerCase().includes(kw) || String(s.name).toLowerCase().includes(kw)
   );
 
-  listEl.innerHTML = filtered.map((s) => `
+  listEl.innerHTML = filtered.map((s) => {
+    const today = Number(s.todayScore || 0);
+    const total = Number(s.totalScore || 0);
+    const color = (today < 0 || total < 0) ? '#dc2626' : '#10b981';
+    return `
     <div class="student-row" data-id="${s.id}" data-name="${s.name}">
       <div class="avatar">${String(s.name).slice(0, 1)}</div>
       <div class="stu-info">
         <div class="stu-name">${s.name}</div>
         <div class="stu-id">学号：${s.id}</div>
       </div>
-      <div class="stu-score">本周 +${Number(s.todayScore || 0)}<br>累计 ${Number(s.totalScore || 0)}</div>
-    </div>`).join('');
+      <div class="stu-score" style="color:${color}">
+        本周 ${formatScore(today)}<br>累计 ${formatScore(total)}
+      </div>
+    </div>`;
+  }).join('');
 
   listEl.querySelectorAll('.student-row').forEach((row) => {
     row.addEventListener('click', () => {
@@ -1477,6 +1493,15 @@ function openScoreModal(id, name) {
   modalTargetId = id;
   document.getElementById('modal-student-name').textContent = name;
   document.getElementById('modal-student-id').textContent = `学号：${id}`;
+
+  const stu = students.find(s => String(s.id) === String(id));
+  const today = Number(stu?.todayScore || 0);
+  const total = Number(stu?.totalScore || 0);
+  const scoreEl = document.getElementById('modal-student-score');
+  if (scoreEl) {
+    scoreEl.textContent = `当前：本周 ${formatScore(today)} / 累计 ${formatScore(total)}`;
+  }
+
   document.getElementById('custom-delta').value = '';
   scoreModal.classList.remove('hidden');
   setIgnoreMouse(false);
