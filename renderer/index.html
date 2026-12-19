@@ -10,7 +10,7 @@
 
 <canvas id="overlay-canvas"></canvas>
 
-<!-- 悬浮球（收起状态，白底霓虹光圈风格） -->
+<!-- 悬浮球 -->
 <div id="orb" class="orb">
   <div class="orb-inner">
     <span class="orb-ai">AI</span>
@@ -22,7 +22,6 @@
 <div id="radial-menu" class="radial-wheel hidden">
   <svg class="wheel-svg" viewBox="0 0 360 360" id="wheel-svg"></svg>
 
-  <!-- 中心按钮 -->
   <button id="wheel-center" class="wheel-center" title="收起菜单">
     <div class="center-inner">
       <span class="center-ai">AI</span>
@@ -30,7 +29,6 @@
     </div>
   </button>
 
-  <!-- 7 个工具项由 JS 动态定位，这里直接写结构 -->
   <button class="wheel-item" data-action="normal" style="--idx:0">
     <span class="item-icon">
       <svg viewBox="0 0 24 24"><path fill="currentColor" d="M4 2.5l15.5 8.2-6.8 1.8-2.1 6.8L4 2.5z"/></svg>
@@ -66,11 +64,12 @@
     <span class="item-label">更多</span>
   </button>
 
-  <button class="wheel-item" data-action="select-box" style="--idx:5">
+  <!-- 左下角改为摄像头 -->
+  <button class="wheel-item" data-action="camera" style="--idx:5">
     <span class="item-icon">
-      <svg viewBox="0 0 24 24"><path fill="currentColor" d="M4 4h4v2H6v2H4V4zm12 0h4v4h-2V6h-2V4zM4 16h2v2h2v2H4v-4zm14 0h2v4h-4v-2h2v-2zM9 9h6v6H9V9zm2 2v2h2v-2h-2z"/></svg>
+      <svg viewBox="0 0 24 24"><path fill="currentColor" d="M9 5a1 1 0 011-1h4a1 1 0 011 1v1h3a2 2 0 012 2v9a2 2 0 01-2 2H6a2 2 0 01-2-2V8a2 2 0 012-2h3V5zm3 4a4 4 0 100 8 4 4 0 000-8zm0 2a2 2 0 110 4 2 2 0 010-4z"/></svg>
     </span>
-    <span class="item-label">聚焦</span>
+    <span class="item-label">摄像头</span>
   </button>
 
   <button class="wheel-item" data-action="undo" style="--idx:6">
@@ -79,6 +78,34 @@
     </span>
     <span class="item-label">撤销</span>
   </button>
+</div>
+
+<!-- 摄像头选择弹窗 -->
+<div id="camera-choice" class="modal hidden">
+  <div class="modal-box camera-modal-box">
+    <div class="modal-title">摄像头</div>
+    <div class="camera-options">
+      <button id="btn-front-camera" class="camera-option">
+        <span class="cam-icon">📷</span>
+        <span>前置摄像头</span>
+      </button>
+      <button id="btn-doc-camera" class="camera-option">
+        <span class="cam-icon">🖥️</span>
+        <span>展台摄像头</span>
+        <small class="cam-hint">长按可切换/重新选择 exe</small>
+      </button>
+    </div>
+    <button id="close-camera-choice" class="cancel-btn">取消</button>
+  </div>
+</div>
+
+<!-- 前置摄像头预览窗 -->
+<div id="camera-preview" class="camera-preview hidden">
+  <div class="camera-preview-head">
+    <span>前置摄像头</span>
+    <button id="close-camera-preview">✕</button>
+  </div>
+  <video id="camera-video" autoplay playsinline muted></video>
 </div>
 
 <!-- 积分面板 -->
@@ -120,7 +147,7 @@
   <div id="pick-result" class="pick-result"></div>
 </div>
 
-<!-- 画笔工具条（白底浅灰风格） -->
+<!-- 画笔工具条 -->
 <div id="pen-toolbar" class="panel hidden">
   <div class="tool-row">
     <button data-pen="pen" class="active">✏️ 画笔</button>
