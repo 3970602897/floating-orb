@@ -9,6 +9,9 @@ contextBridge.exposeInMainWorld('orbAPI', {
   saveStudents: (list) => ipcRenderer.invoke('save-students', list),
   addScore: (payload) => ipcRenderer.invoke('add-score', payload),
 
+  loadHistory: () => ipcRenderer.invoke('load-history'),
+  clearHistory: () => ipcRenderer.invoke('clear-history'),
+
   getDocumentCamera: () => ipcRenderer.invoke('get-document-camera'),
   chooseDocumentCamera: () => ipcRenderer.invoke('choose-document-camera'),
   clearDocumentCamera: () => ipcRenderer.invoke('clear-document-camera'),
