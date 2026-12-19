@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
   <meta charset="UTF-8" />
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' https://cdn.jsdelivr.net; connect-src 'self' https:; media-src 'self' blob: mediastream:; img-src 'self' data: blob:">
   <title>Floating Orb</title>
   <link rel="stylesheet" href="style.css" />
 </head>
@@ -64,7 +64,6 @@
     <span class="item-label">更多</span>
   </button>
 
-  <!-- 左下角改为摄像头 -->
   <button class="wheel-item" data-action="camera" style="--idx:5">
     <span class="item-icon">
       <svg viewBox="0 0 24 24"><path fill="currentColor" d="M9 5a1 1 0 011-1h4a1 1 0 011 1v1h3a2 2 0 012 2v9a2 2 0 01-2 2H6a2 2 0 01-2-2V8a2 2 0 012-2h3V5zm3 4a4 4 0 100 8 4 4 0 000-8zm0 2a2 2 0 110 4 2 2 0 010-4z"/></svg>
@@ -88,11 +87,13 @@
       <button id="btn-front-camera" class="camera-option">
         <span class="cam-icon">📷</span>
         <span>前置摄像头</span>
+        <small class="cam-hint">直接打开系统/USB摄像头（支持讯飞），支持 AI 选人</small>
       </button>
       <button id="btn-doc-camera" class="camera-option">
         <span class="cam-icon">🖥️</span>
         <span>展台摄像头</span>
-        <small class="cam-hint">长按可切换/重新选择 exe</small>
+        <small class="cam-hint">长按可切换 exe</small>
+        <small id="doc-camera-status" class="doc-status">尚未选择 exe</small>
       </button>
     </div>
     <button id="close-camera-choice" class="cancel-btn">取消</button>
@@ -105,7 +106,54 @@
     <span>前置摄像头</span>
     <button id="close-camera-preview">✕</button>
   </div>
-  <video id="camera-video" autoplay playsinline muted></video>
+
+  <div class="camera-video-wrap" id="camera-video-wrap">
+    <video id="camera-video" autoplay playsinline muted></video>
+    <canvas id="camera-overlay"></canvas>
+    <div id="ai-pick-banner" class="ai-pick-banner hidden"></div>
+  </div>
+
+  <div class="camera-controls">
+    <select id="camera-device-select" title="切换摄像头设备"></select>
+    <button id="ai-pick-btn" class="ai-pick-btn">🤖 AI选人</button>
+    <button id="ai-clear-btn" class="icon-btn" title="清除标记">🧹</button>
+    <label class="mirror-toggle">
+      <input type="checkbox" id="camera-mirror" checked />
+      镜像
+    </label>
+  </div>
+
+  <div class="camera-ai-row">
+    <span id="ai-status-text">点击“AI选人”自动识别人像并抽取一人</span>
+    <button id="open-ai-config" class="link-btn">AI接口设置</button>
+  </div>
+</div>
+
+<!-- AI 接口配置弹窗 -->
+<div id="ai-config-modal" class="modal hidden">
+  <div class="modal-box ai-config-box">
+    <div class="modal-title">多模态 AI 接口设置（可选）</div>
+    <div class="modal-sub">不配置时自动使用本地/face-api 人脸检测</div>
+
+    <div class="form-row">
+      <label>接口地址</label>
+      <input id="ai-endpoint" type="text" placeholder="https://api.openai.com/v1/chat/completions" />
+    </div>
+    <div class="form-row">
+      <label>模型名称</label>
+      <input id="ai-model" type="text" placeholder="gpt-4o-mini / qwen-vl-max / glm-4v" />
+    </div>
+    <div class="form-row">
+      <label>API Key</label>
+      <input id="ai-apikey" type="password" placeholder="sk-..." />
+    </div>
+
+    <div class="modal-actions">
+      <button id="save-ai-config" class="primary-btn">保存</button>
+      <button id="clear-ai-config" class="cancel-btn">清空</button>
+    </div>
+    <button id="close-ai-config" class="cancel-btn">关闭</button>
+  </div>
 </div>
 
 <!-- 积分面板 -->
@@ -117,7 +165,7 @@
   <div id="student-list" class="student-list"></div>
 </div>
 
-<!-- 积分加分弹窗 -->
+<!-- 加分弹窗 -->
 <div id="score-modal" class="modal hidden">
   <div class="modal-box">
     <div class="modal-title" id="modal-student-name">学生姓名</div>
