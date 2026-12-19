@@ -12,10 +12,15 @@ if (!window.orbAPI) {
     loadStudents: async () => [...mock],
     saveStudents: async (list) => { mock = list; return true; },
     addScore: async ({ id, delta }) => {
-      const s = mock.find(x => x.id === id);
-      if (s) { s.todayScore += delta; s.totalScore += delta; }
+      const s = mock.find(x => String(x.id) === String(id));
+      if (s) { s.todayScore += Number(delta); s.totalScore += Number(delta); }
       return [...mock];
     },
+    getDocumentCamera: async () => '',
+    chooseDocumentCamera: async () => null,
+    clearDocumentCamera: async () => true,
+    launchDocumentCamera: async () => ({ ok: false, needChoose: true }),
+    aiVisionPick: async () => ({ ok: false, error: '网页版不支持' }),
     onDailySettled: () => {}
   };
 }
@@ -39,6 +44,14 @@ let lastMouseY = window.innerHeight - 56;
 let orbX = window.innerWidth - 88;
 let orbY = window.innerHeight - 88;
 
+let cameraStream = null;
+let selectedCameraId = localStorage.getItem('orb-camera-id') || '';
+
+let lastDetectedFaces = [];
+let pickedFaceIndex = -1;
+let faceApiReady = false;
+let faceApiLoading = false;
+
 const orb = document.getElementById('orb');
 const radialMenu = document.getElementById('radial-menu');
 const wheelSvg = document.getElementById('wheel-svg');
@@ -48,6 +61,16 @@ const scorePanel = document.getElementById('score-panel');
 const randomPanel = document.getElementById('random-panel');
 const penToolbar = document.getElementById('pen-toolbar');
 const scoreModal = document.getElementById('score-modal');
+const cameraChoice = document.getElementById('camera-choice');
+const cameraPreview = document.getElementById('camera-preview');
+const cameraVideo = document.getElementById('camera-video');
+const cameraOverlay = document.getElementById('camera-overlay');
+const cameraWrap = document.getElementById('camera-video-wrap');
+const cameraDeviceSelect = document.getElementById('camera-device-select');
+const cameraMirror = document.getElementById('camera-mirror');
+const aiPickBanner = document.getElementById('ai-pick-banner');
+const aiStatusText = document.getElementById('ai-status-text');
+const aiConfigModal = document.getElementById('ai-config-modal');
 const canvas = document.getElementById('overlay-canvas');
 const ctx = canvas.getContext('2d');
 
@@ -57,7 +80,7 @@ const R_IN = 64;
 const R_OUT = 178;
 const SECTORS = 7;
 
-/* ==================== 生成 7 分区 SVG 轮盘 ==================== */
+/* ==================== 轮盘 SVG ==================== */
 function polarToCartesian(cx, cy, r, angleDeg) {
   const rad = (angleDeg * Math.PI) / 180;
   return { x: cx + r * Math.cos(rad), y: cy + r * Math.sin(rad) };
@@ -83,21 +106,17 @@ function buildWheelSvg() {
   for (let i = 0; i < SECTORS; i++) {
     const startDeg = -90 + i * step;
     const endDeg = -90 + (i + 1) * step;
-
     const p1 = polarToCartesian(WHEEL_CENTER, WHEEL_CENTER, R_OUT, startDeg);
     const p2 = polarToCartesian(WHEEL_CENTER, WHEEL_CENTER, R_OUT, endDeg);
     const p3 = polarToCartesian(WHEEL_CENTER, WHEEL_CENTER, R_IN, endDeg);
     const p4 = polarToCartesian(WHEEL_CENTER, WHEEL_CENTER, R_IN, startDeg);
-
     const path = `M ${p1.x} ${p1.y} A ${R_OUT} ${R_OUT} 0 0 1 ${p2.x} ${p2.y} L ${p3.x} ${p3.y} A ${R_IN} ${R_IN} 0 0 0 ${p4.x} ${p4.y} Z`;
     html += `<path class="wheel-sector" data-idx="${i}" d="${path}"/>`;
   }
 
-  // 外圈细描边
   html += `<circle cx="180" cy="180" r="177.5" fill="none" stroke="rgba(255,255,255,0.9)" stroke-width="2"/>`;
   wheelSvg.innerHTML = html;
 
-  // 扇区点击绑定到对应工具
   wheelSvg.querySelectorAll('.wheel-sector').forEach((sec) => {
     sec.addEventListener('click', () => {
       const idx = Number(sec.dataset.idx);
@@ -107,11 +126,9 @@ function buildWheelSvg() {
   });
 }
 
-// 根据 7 个扇区中心角度摆放图标与文字
 function positionWheelItems() {
   const step = 360 / SECTORS;
   const radius = 118;
-
   wheelItems.forEach((item, index) => {
     const centerDeg = -90 + (index + 0.5) * step;
     const pos = polarToCartesian(WHEEL_CENTER, WHEEL_CENTER, radius, centerDeg);
@@ -124,28 +141,24 @@ function positionWheelItems() {
 buildWheelSvg();
 positionWheelItems();
 
-/* ==================== 更新悬浮球位置 ==================== */
+/* ==================== 位置与穿透 ==================== */
 function updateOrbPosition() {
   orb.style.left = `${orbX}px`;
   orb.style.top = `${orbY}px`;
 }
 updateOrbPosition();
 
-// 计算轮盘弹出位置（靠边自动收进屏幕内）
 function updateWheelPosition() {
   const orbCx = orbX + 32;
   const orbCy = orbY + 32;
   const half = WHEEL_SIZE / 2;
   const pad = 8;
-
   const cx = Math.max(half + pad, Math.min(window.innerWidth - half - pad, orbCx));
   const cy = Math.max(half + pad, Math.min(window.innerHeight - half - pad, orbCy));
-
   radialMenu.style.left = `${cx - half}px`;
   radialMenu.style.top = `${cy - half}px`;
 }
 
-/* ==================== 穿透控制 ==================== */
 function setIgnoreMouse(ignore) {
   if (currentMode === 'pen') return;
   if (isIgnoring === ignore) return;
@@ -163,6 +176,9 @@ function isPointInteractive(x, y) {
   if (currentMode === 'pen') return true;
   if (pointerDownOnOrb || dragState || isMenuOpen) return true;
   if (!scoreModal.classList.contains('hidden')) return true;
+  if (!cameraChoice.classList.contains('hidden')) return true;
+  if (!cameraPreview.classList.contains('hidden')) return true;
+  if (!aiConfigModal.classList.contains('hidden')) return true;
 
   if (isInsideEl(orb, x, y, 24)) return true;
   if (isInsideEl(radialMenu, x, y, 8)) return true;
@@ -304,7 +320,8 @@ function renderCanvas() {
       ctx.strokeStyle = s.color;
       ctx.lineWidth = s.width * s.scale;
     }
-if (s.points.length === 1) {
+
+    if (s.points.length === 1) {
       const p = transformPoint(s, s.points[0], info);
       ctx.beginPath();
       ctx.arc(p.x, p.y, (s.width * s.scale) / 2, 0, Math.PI * 2);
@@ -321,8 +338,7 @@ if (s.points.length === 1) {
     }
     ctx.restore();
   }
-
-  if (marquee) {
+if (marquee) {
     ctx.save();
     ctx.strokeStyle = '#3b82f6';
     ctx.fillStyle = 'rgba(59,130,246,0.15)';
@@ -530,7 +546,6 @@ canvas.addEventListener('mousemove', (e) => {
     renderCanvas();
   }
 });
-
 canvas.addEventListener('mouseup', () => {
   activeStroke = null;
   transformMode = null;
@@ -602,7 +617,8 @@ window.addEventListener('mousemove', (e) => {
     setIgnoreMouse(false);
     return;
   }
-if (currentMode !== 'pen') {
+
+  if (currentMode !== 'pen') {
     const interactive = isPointInteractive(e.clientX, e.clientY);
     setIgnoreMouse(!interactive);
   }
@@ -672,9 +688,8 @@ function handleWheelAction(action) {
     switchMode('score');
   } else if (action === 'random') {
     switchMode('random');
-  } else if (action === 'select-box') {
-    switchMode('pen');
-    setPenTool('select');
+  } else if (action === 'camera') {
+    openCameraChoice();
   } else if (action === 'undo') {
     undo();
   }
@@ -693,6 +708,633 @@ window.addEventListener('mousedown', (e) => {
   if (isMenuOpen && !radialMenu.contains(e.target) && !orb.contains(e.target)) {
     toggleRadialMenu(false);
   }
+});
+
+/* ==================== 摄像头功能 ==================== */
+function openCameraChoice() {
+  hideAllPanels();
+  currentMode = 'normal';
+  cameraChoice.classList.remove('hidden');
+  setIgnoreMouse(false);
+  refreshDocCameraStatus();
+}
+
+document.getElementById('close-camera-choice').addEventListener('click', () => {
+  cameraChoice.classList.add('hidden');
+  if (currentMode !== 'pen') setIgnoreMouse(!isPointInteractive(lastMouseX, lastMouseY));
+});
+
+async function refreshDocCameraStatus() {
+  const path = await window.orbAPI.getDocumentCamera();
+  const el = document.getElementById('doc-camera-status');
+  if (!el) return;
+  if (path) {
+    const name = path.split(/[\\/]/).pop();
+    el.textContent = `当前：${name}`;
+  } else {
+    el.textContent = '尚未选择 exe';
+  }
+}
+
+async function enumerateVideoDevices() {
+  try {
+    const devices = await navigator.mediaDevices.enumerateDevices();
+    return devices.filter(d => d.kind === 'videoinput');
+  } catch {
+    return [];
+  }
+}
+
+function populateCameraSelect(devices, currentId) {
+  if (!cameraDeviceSelect) return;
+  if (!devices.length) {
+    cameraDeviceSelect.innerHTML = '<option value="">未检测到摄像头</option>';
+    return;
+  }
+  cameraDeviceSelect.innerHTML = devices.map((d, i) => {
+    const label = d.label || `摄像头 ${i + 1}`;
+    return `<option value="${d.deviceId}" ${d.deviceId === currentId ? 'selected' : ''}>${label}</option>`;
+  }).join('');
+}
+
+async function openFrontCamera(preferredId = '') {
+  try {
+    stopCameraStream();
+
+    const targetId = preferredId || selectedCameraId;
+    let stream = null;
+
+    if (targetId) {
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          video: { deviceId: { exact: targetId } },
+          audio: false
+        });
+      } catch {
+        stream = null;
+      }
+    }
+
+    if (!stream) {
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: 'user' },
+          audio: false
+        });
+      } catch {
+        stream = null;
+      }
+    }
+
+    if (!stream) {
+      const devices = await enumerateVideoDevices();
+      const prefer = devices.find(d => /讯飞|iflytek|usb/i.test(d.label || '')) || devices[0];
+      stream = await navigator.mediaDevices.getUserMedia({
+        video: prefer && prefer.deviceId ? { deviceId: { exact: prefer.deviceId } } : true,
+        audio: false
+      });
+    }
+
+    cameraStream = stream;
+    cameraVideo.srcObject = stream;
+    cameraPreview.classList.remove('hidden');
+    setIgnoreMouse(false);
+
+    clearCameraOverlay();
+
+    const devices = await enumerateVideoDevices();
+    const track = stream.getVideoTracks()[0];
+    const settings = track ? track.getSettings() : {};
+    const currentId = settings.deviceId || targetId || '';
+    populateCameraSelect(devices, currentId);
+
+    if (currentId) {
+      selectedCameraId = currentId;
+      localStorage.setItem('orb-camera-id', currentId);
+    }
+
+    setTimeout(syncOverlaySize, 100);
+  } catch (err) {
+    alert(
+      '无法打开前置摄像头：' +
+      (err && err.message ? err.message : err) +
+      '\n请检查 Windows 设置 → 隐私 → 相机 是否允许桌面应用访问相机，以及讯飞 USB 摄像头是否已插好。'
+    );
+  }
+}
+
+function stopCameraStream() {
+  if (cameraStream) {
+    cameraStream.getTracks().forEach(t => t.stop());
+    cameraStream = null;
+  }
+}
+
+function closeFrontCamera() {
+  stopCameraStream();
+  cameraVideo.srcObject = null;
+  cameraPreview.classList.add('hidden');
+  clearCameraOverlay();
+  if (currentMode !== 'pen') setIgnoreMouse(!isPointInteractive(lastMouseX, lastMouseY));
+}
+
+document.getElementById('btn-front-camera').addEventListener('click', async () => {
+  cameraChoice.classList.add('hidden');
+  await openFrontCamera();
+});
+
+document.getElementById('close-camera-preview').addEventListener('click', closeFrontCamera);
+
+cameraDeviceSelect.addEventListener('change', async (e) => {
+  const id = e.target.value;
+  if (!id) return;
+  selectedCameraId = id;
+  localStorage.setItem('orb-camera-id', id);
+  await openFrontCamera(id);
+});
+
+cameraMirror.addEventListener('change', () => {
+  cameraVideo.classList.toggle('no-mirror', !cameraMirror.checked);
+  drawCameraOverlay();
+});
+
+/* ---------- 展台摄像头 exe ---------- */
+const btnDocCamera = document.getElementById('btn-doc-camera');
+let docLongPressTimer = null;
+let docLongPressed = false;
+
+btnDocCamera.addEventListener('mousedown', (e) => {
+  if (e.button !== 0) return;
+  docLongPressed = false;
+  clearTimeout(docLongPressTimer);
+  docLongPressTimer = setTimeout(async () => {
+    docLongPressed = true;
+    const exePath = await window.orbAPI.chooseDocumentCamera();
+    if (exePath) {
+      cameraChoice.classList.add('hidden');
+      const res = await window.orbAPI.launchDocumentCamera();
+      if (!res.ok) alert('启动展台程序失败：' + (res.error || '未知错误'));
+    }
+  }, 650);
+});
+
+btnDocCamera.addEventListener('mouseup', async () => {
+  clearTimeout(docLongPressTimer);
+  if (docLongPressed) return;
+
+  const res = await window.orbAPI.launchDocumentCamera();
+  if (res.needChoose) {
+    const exePath = await window.orbAPI.chooseDocumentCamera();
+    if (exePath) {
+      cameraChoice.classList.add('hidden');
+      const launched = await window.orbAPI.launchDocumentCamera();
+      if (!launched.ok) alert('启动展台程序失败：' + (launched.error || '未知错误'));
+    }
+  } else {
+    cameraChoice.classList.add('hidden');
+    if (!res.ok) alert('启动展台程序失败：' + (res.error || '未知错误'));
+  }
+});
+
+btnDocCamera.addEventListener('mouseleave', () => {
+  clearTimeout(docLongPressTimer);
+});
+
+/* ==================== AI 选人 ==================== */
+function syncOverlaySize() {
+  if (!cameraOverlay || !cameraWrap) return;
+  const rect = cameraWrap.getBoundingClientRect();
+  if (rect.width && rect.height) {
+    cameraOverlay.width = Math.round(rect.width);
+    cameraOverlay.height = Math.round(rect.height);
+    drawCameraOverlay();
+  }
+}
+window.addEventListener('resize', syncOverlaySize);
+
+function clearCameraOverlay() {
+  lastDetectedFaces = [];
+  pickedFaceIndex = -1;
+  if (aiPickBanner) {
+    aiPickBanner.classList.add('hidden');
+    aiPickBanner.textContent = '';
+  }
+  if (aiStatusText) {
+    aiStatusText.textContent = '点击“AI选人”自动识别人像并抽取一人';
+  }
+  drawCameraOverlay();
+}
+
+function mapVideoBoxToOverlay(box) {
+  const vw = cameraVideo.videoWidth;
+  const vh = cameraVideo.videoHeight;
+  const rw = cameraOverlay.width;
+  const rh = cameraOverlay.height;
+  if (!vw || !vh || !rw || !rh) return null;
+
+  const scale = Math.max(rw / vw, rh / vh);
+  const dw = vw * scale;
+  const dh = vh * scale;
+  const ox = (rw - dw) / 2;
+  const oy = (rh - dh) / 2;
+
+  let x = ox + box.x * scale;
+  let y = oy + box.y * scale;
+  let w = box.w * scale;
+  let h = box.h * scale;
+
+  if (cameraMirror.checked) {
+    x = rw - (x + w);
+  }
+  return { x, y, w, h };
+}
+
+function drawCameraOverlay() {
+  if (!cameraOverlay) return;
+  const octx = cameraOverlay.getContext('2d');
+  octx.clearRect(0, 0, cameraOverlay.width, cameraOverlay.height);
+
+  if (!lastDetectedFaces.length) return;
+
+  lastDetectedFaces.forEach((f, idx) => {
+    const mapped = mapVideoBoxToOverlay(f);
+    if (!mapped) return;
+    const isPicked = idx === pickedFaceIndex;
+
+    octx.save();
+    octx.lineWidth = isPicked ? 3.5 : 2;
+    octx.strokeStyle = isPicked ? '#22c55e' : '#38bdf8';
+    octx.fillStyle = isPicked ? 'rgba(34,197,94,0.16)' : 'rgba(56,189,248,0.10)';
+
+    const pad = isPicked ? 4 : 0;
+    const x = mapped.x - pad;
+    const y = mapped.y - pad;
+    const w = mapped.w + pad * 2;
+    const h = mapped.h + pad * 2;
+
+    octx.beginPath();
+    octx.roundRect(x, y, w, h, 8);
+    octx.fill();
+    octx.stroke();
+
+    const label = isPicked ? `AI 选中 #${idx + 1}` : `人像 #${idx + 1}`;
+    octx.font = 'bold 12px "Microsoft YaHei", sans-serif';
+    const tw = octx.measureText(label).width + 12;
+    const ty = Math.max(2, y - 22);
+    octx.fillStyle = isPicked ? '#16a34a' : 'rgba(15,23,42,0.85)';
+    octx.beginPath();
+    octx.roundRect(x, ty, tw, 20, 6);
+    octx.fill();
+
+    octx.fillStyle = '#ffffff';
+    octx.fillText(label, x + 6, ty + 14);
+    octx.restore();
+  });
+}
+
+function detectFacesLocalBySkin() {
+  const vw = cameraVideo.videoWidth;
+  const vh = cameraVideo.videoHeight;
+  if (!vw || !vh) return [];
+const sw = 160;
+  const sh = Math.max(60, Math.round(sw * vh / vw));
+  const off = document.createElement('canvas');
+  off.width = sw;
+  off.height = sh;
+  const octx = off.getContext('2d', { willReadFrequently: true });
+  octx.drawImage(cameraVideo, 0, 0, sw, sh);
+
+  const img = octx.getImageData(0, 0, sw, sh);
+  const data = img.data;
+  const total = sw * sh;
+  const mask = new Uint8Array(total);
+
+  for (let i = 0; i < total; i++) {
+    const r = data[i * 4];
+    const g = data[i * 4 + 1];
+    const b = data[i * 4 + 2];
+
+    const cb = 128 - 0.168736 * r - 0.331264 * g + 0.5 * b;
+    const cr = 128 + 0.5 * r - 0.418688 * g - 0.081312 * b;
+
+    const isSkin =
+      r > 55 && g > 30 && b > 15 &&
+      r > g && r > b &&
+      cb >= 77 && cb <= 135 &&
+      cr >= 133 && cr <= 180;
+
+    if (isSkin) mask[i] = 1;
+  }
+
+  const visited = new Uint8Array(total);
+  const comps = [];
+  const stack = [];
+
+  for (let y = 0; y < sh; y++) {
+    for (let x = 0; x < sw; x++) {
+      const idx = y * sw + x;
+      if (!mask[idx] || visited[idx]) continue;
+
+      let minX = x, minY = y, maxX = x, maxY = y, area = 0;
+      stack.length = 0;
+      stack.push(idx);
+      visited[idx] = 1;
+
+      while (stack.length) {
+        const cur = stack.pop();
+        const cy = Math.floor(cur / sw);
+        const cx = cur % sw;
+        area++;
+        if (cx < minX) minX = cx;
+        if (cx > maxX) maxX = cx;
+        if (cy < minY) minY = cy;
+        if (cy > maxY) maxY = cy;
+
+        for (let dy = -1; dy <= 1; dy++) {
+          for (let dx = -1; dx <= 1; dx++) {
+            if (!dx && !dy) continue;
+            const nx = cx + dx;
+            const ny = cy + dy;
+            if (nx < 0 || ny < 0 || nx >= sw || ny >= sh) continue;
+            const ni = ny * sw + nx;
+            if (mask[ni] && !visited[ni]) {
+              visited[ni] = 1;
+              stack.push(ni);
+            }
+          }
+        }
+      }
+
+      comps.push({ minX, minY, maxX, maxY, area });
+    }
+  }
+
+  const scaleX = vw / sw;
+  const scaleY = vh / sh;
+
+  const candidates = [];
+  for (const c of comps) {
+    const w = c.maxX - c.minX + 1;
+    const h = c.maxY - c.minY + 1;
+    const aspect = w / h;
+
+    if (c.area < total * 0.01) continue;
+    if (w < 12 || h < 14) continue;
+    if (aspect < 0.45 || aspect > 1.8) continue;
+    if (c.area / (w * h) < 0.25) continue;
+
+    const padX = w * 0.15;
+    const padY = h * 0.2;
+
+    const x = Math.max(0, (c.minX - padX) * scaleX);
+    const y = Math.max(0, (c.minY - padY) * scaleY);
+    const bw = Math.min(vw - x, (w + padX * 2) * scaleX);
+    const bh = Math.min(vh - y, (h + padY * 2) * scaleY);
+
+    candidates.push({
+      x, y, w: bw, h: bh,
+      score: c.area * (1 - Math.abs((x + bw / 2) / vw - 0.5) * 0.6)
+    });
+  }
+
+  candidates.sort((a, b) => b.score - a.score);
+  const merged = [];
+  for (const cand of candidates) {
+    const overlap = merged.some(m => {
+      const ix1 = Math.max(m.x, cand.x);
+      const iy1 = Math.max(m.y, cand.y);
+      const ix2 = Math.min(m.x + m.w, cand.x + cand.w);
+      const iy2 = Math.min(m.y + m.h, cand.y + cand.h);
+      if (ix2 <= ix1 || iy2 <= iy1) return false;
+      const inter = (ix2 - ix1) * (iy2 - iy1);
+      return inter > 0.25 * Math.min(m.w * m.h, cand.w * cand.h);
+    });
+    if (!overlap) merged.push(cand);
+    if (merged.length >= 6) break;
+  }
+
+  return merged;
+}
+
+function loadScript(src) {
+  return new Promise((resolve, reject) => {
+    const s = document.createElement('script');
+    s.src = src;
+    s.onload = resolve;
+    s.onerror = () => reject(new Error('script load failed'));
+    document.head.appendChild(s);
+  });
+}
+
+async function ensureFaceApi() {
+  if (faceApiReady && window.faceapi) return true;
+  if (faceApiLoading) return false;
+  faceApiLoading = true;
+
+  try {
+    const timeout = new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), 3500));
+    await Promise.race([
+      loadScript('https://cdn.jsdelivr.net/npm/@vladmandic/face-api@1.7.14/dist/face-api.min.js'),
+      timeout
+    ]);
+
+    const MODEL_URL = 'https://cdn.jsdelivr.net/gh/vladmandic/face-api@master/model';
+    await window.faceapi.nets.tinyFaceDetector.loadFromUri(MODEL_URL);
+
+    faceApiReady = true;
+    faceApiLoading = false;
+    return true;
+  } catch {
+    faceApiLoading = false;
+    return false;
+  }
+}
+
+async function detectFacesWithFaceApi() {
+  const ok = await ensureFaceApi();
+  if (!ok || !window.faceapi) return null;
+
+  try {
+    const detections = await window.faceapi.detectAllFaces(
+      cameraVideo,
+      new window.faceapi.TinyFaceDetectorOptions({ inputSize: 224, scoreThreshold: 0.35 })
+    );
+
+    return detections.map(d => ({
+      x: d.box.x,
+      y: d.box.y,
+      w: d.box.width,
+      h: d.box.height,
+      score: d.score
+    }));
+  } catch {
+    return null;
+  }
+}
+
+function captureVideoFrameBase64() {
+  const vw = cameraVideo.videoWidth;
+  const vh = cameraVideo.videoHeight;
+  if (!vw || !vh) return null;
+
+  const maxW = 640;
+  const scale = Math.min(1, maxW / vw);
+  const cw = Math.round(vw * scale);
+  const ch = Math.round(vh * scale);
+
+  const c = document.createElement('canvas');
+  c.width = cw;
+  c.height = ch;
+  const cctx = c.getContext('2d');
+  cctx.drawImage(cameraVideo, 0, 0, cw, ch);
+  return c.toDataURL('image/jpeg', 0.78);
+}
+
+async function tryCloudAiPick() {
+  const cfg = JSON.parse(localStorage.getItem('orb-ai-config') || '{}');
+  if (!cfg.endpoint || !cfg.apiKey) return null;
+
+  const imageBase64 = captureVideoFrameBase64();
+  if (!imageBase64) return null;
+
+  aiStatusText.textContent = '正在请求多模态 AI 识别画面中的人…';
+
+  const res = await window.orbAPI.aiVisionPick({
+    endpoint: cfg.endpoint,
+    apiKey: cfg.apiKey,
+    model: cfg.model,
+    imageBase64
+  });
+
+  if (!res || !res.ok || !res.data) {
+    console.warn('Cloud AI failed:', res && res.error);
+    return null;
+  }
+
+  const d = res.data;
+  const box = d.box;
+  if (!box) return null;
+
+  const vw = cameraVideo.videoWidth;
+  const vh = cameraVideo.videoHeight;
+
+  const bx = Number(box.x) * vw;
+  const by = Number(box.y) * vh;
+  const bw = Number(box.w) * vw;
+  const bh = Number(box.h) * vh;
+
+  if (!Number.isFinite(bx) || !Number.isFinite(by) || bw <= 0 || bh <= 0) return null;
+
+  return {
+    faces: [{ x: bx, y: by, w: bw, h: bh, score: 1 }],
+    pickedIndex: 0,
+    count: Number(d.count) || 1,
+    desc: d.desc || ''
+  };
+}
+
+async function runAiPickPerson() {
+  if (!cameraStream || cameraPreview.classList.contains('hidden')) {
+    alert('请先打开前置摄像头');
+    return;
+  }
+  if (!cameraVideo.videoWidth) {
+    alert('摄像头画面还在初始化，请稍候再试');
+    return;
+  }
+
+  const btn = document.getElementById('ai-pick-btn');
+  btn.disabled = true;
+  btn.textContent = '识别中…';
+  aiPickBanner.classList.add('hidden');
+
+  try {
+    const cloud = await tryCloudAiPick();
+    if (cloud && cloud.faces.length) {
+      lastDetectedFaces = cloud.faces;
+      pickedFaceIndex = 0;
+      showAiPickResult(`AI 选中：${cloud.desc || '画面中的人'}`, cloud.faces.length, cloud.pickedIndex);
+      drawCameraOverlay();
+      return;
+    }
+
+    let faces = await detectFacesWithFaceApi();
+
+    if (!faces || !faces.length) {
+      faces = detectFacesLocalBySkin();
+    }
+
+    lastDetectedFaces = faces;
+
+    if (!faces.length) {
+      pickedFaceIndex = -1;
+      aiStatusText.textContent = '未检测到人像，请让人脸正对摄像头';
+      aiPickBanner.classList.remove('hidden');
+      aiPickBanner.textContent = '未检测到人像，请调整位置后重试';
+      drawCameraOverlay();
+      return;
+    }
+
+    const picked = Math.floor(Math.random() * faces.length);
+    pickedFaceIndex = picked;
+
+    showAiPickResult(
+      `AI 选中：画面第 ${picked + 1} 人（共检测到 ${faces.length} 人）`,
+      faces.length,
+      picked
+    );
+    drawCameraOverlay();
+  } catch (err) {
+    console.error(err);
+    aiStatusText.textContent = 'AI 选人出错：' + (err && err.message ? err.message : err);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = '🤖 AI选人';
+  }
+}
+
+function showAiPickResult(text, totalCount, pickedIdx) {
+  aiPickBanner.classList.remove('hidden');
+  aiPickBanner.textContent = text;
+  aiStatusText.textContent = `已检测到 ${totalCount} 人，选中第 ${pickedIdx + 1} 人`;
+}
+
+document.getElementById('ai-pick-btn').addEventListener('click', runAiPickPerson);
+document.getElementById('ai-clear-btn').addEventListener('click', clearCameraOverlay);
+
+function openAiConfig() {
+  const cfg = JSON.parse(localStorage.getItem('orb-ai-config') || '{}');
+  document.getElementById('ai-endpoint').value = cfg.endpoint || '';
+  document.getElementById('ai-model').value = cfg.model || '';
+  document.getElementById('ai-apikey').value = cfg.apiKey || '';
+  aiConfigModal.classList.remove('hidden');
+  setIgnoreMouse(false);
+}
+
+function closeAiConfig() {
+  aiConfigModal.classList.add('hidden');
+  if (currentMode !== 'pen') setIgnoreMouse(!isPointInteractive(lastMouseX, lastMouseY));
+}
+
+document.getElementById('open-ai-config').addEventListener('click', openAiConfig);
+document.getElementById('close-ai-config').addEventListener('click', closeAiConfig);
+
+document.getElementById('save-ai-config').addEventListener('click', () => {
+  const cfg = {
+    endpoint: document.getElementById('ai-endpoint').value.trim(),
+    model: document.getElementById('ai-model').value.trim(),
+    apiKey: document.getElementById('ai-apikey').value.trim()
+  };
+  localStorage.setItem('orb-ai-config', JSON.stringify(cfg));
+  closeAiConfig();
+});
+
+document.getElementById('clear-ai-config').addEventListener('click', () => {
+  localStorage.removeItem('orb-ai-config');
+  document.getElementById('ai-endpoint').value = '';
+  document.getElementById('ai-model').value = '';
+  document.getElementById('ai-apikey').value = '';
+  closeAiConfig();
 });
 
 /* ==================== 模式切换 ==================== */
@@ -720,9 +1362,12 @@ function hideAllPanels() {
   randomPanel.classList.add('hidden');
   penToolbar.classList.add('hidden');
   scoreModal.classList.add('hidden');
+  cameraChoice.classList.add('hidden');
+  aiConfigModal.classList.add('hidden');
 }
 
 function enterPenMode() {
+  closeFrontCamera();
   penToolbar.classList.remove('hidden');
   canvas.classList.add('active');
   window.orbAPI.setPenMode(true);
@@ -751,7 +1396,6 @@ function setPenTool(tool) {
   canvas.classList.toggle('select-mode', penTool === 'select');
   renderCanvas();
 }
-
 penToolbar.querySelectorAll('[data-pen]').forEach((btn) => {
   btn.addEventListener('click', () => setPenTool(btn.dataset.pen));
 });
@@ -793,6 +1437,7 @@ document.getElementById('exit-pen').addEventListener('click', () => switchMode('
 /* ==================== 积分管理 ==================== */
 async function loadStudents() {
   students = await window.orbAPI.loadStudents();
+  if (!Array.isArray(students)) students = [];
   if (!students.length) {
     students = [
       { id: '2024001', name: '张三', todayScore: 0, totalScore: 0 },
@@ -808,17 +1453,17 @@ function renderStudentList(keyword = '') {
   const listEl = document.getElementById('student-list');
   const kw = keyword.trim().toLowerCase();
   const filtered = students.filter(
-    (s) => s.id.toLowerCase().includes(kw) || s.name.toLowerCase().includes(kw)
+    (s) => String(s.id).toLowerCase().includes(kw) || String(s.name).toLowerCase().includes(kw)
   );
 
   listEl.innerHTML = filtered.map((s) => `
     <div class="student-row" data-id="${s.id}" data-name="${s.name}">
-      <div class="avatar">${s.name.slice(0, 1)}</div>
+      <div class="avatar">${String(s.name).slice(0, 1)}</div>
       <div class="stu-info">
         <div class="stu-name">${s.name}</div>
         <div class="stu-id">学号：${s.id}</div>
       </div>
-      <div class="stu-score">本周 +${s.todayScore || 0}<br>累计 ${s.totalScore || 0}</div>
+      <div class="stu-score">本周 +${Number(s.todayScore || 0)}<br>累计 ${Number(s.totalScore || 0)}</div>
     </div>`).join('');
 
   listEl.querySelectorAll('.student-row').forEach((row) => {
@@ -840,14 +1485,28 @@ function openScoreModal(id, name) {
 function closeScoreModal() {
   scoreModal.classList.add('hidden');
   modalTargetId = null;
-  if (currentMode !== 'pen') {
-    setIgnoreMouse(!isPointInteractive(lastMouseX, lastMouseY));
-  }
+  if (currentMode !== 'pen') setIgnoreMouse(!isPointInteractive(lastMouseX, lastMouseY));
 }
 
 async function applyScore(delta) {
-  if (!modalTargetId || !Number.isFinite(delta) || delta === 0) return;
-  students = await window.orbAPI.addScore({ id: modalTargetId, delta });
+  const d = Number(delta);
+  if (!modalTargetId || !Number.isFinite(d) || d === 0) return;
+
+  try {
+    const updated = await window.orbAPI.addScore({ id: modalTargetId, delta: d });
+    if (Array.isArray(updated) && updated.length) {
+      students = updated;
+    } else {
+      const s = students.find(x => String(x.id) === String(modalTargetId));
+      if (s) {
+        s.todayScore = Number(s.todayScore || 0) + d;
+        s.totalScore = Number(s.totalScore || 0) + d;
+      }
+    }
+  } catch (err) {
+    console.error('addScore error:', err);
+  }
+
   closeScoreModal();
   renderStudentList(document.getElementById('search-input').value);
 }
