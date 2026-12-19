@@ -1560,4 +1560,89 @@ function renderStudentList(keyword = '') {
 
   listEl.querySelectorAll('.student-row').forEach((row) => {
     row.addEventListener('click', () => {
-      openScoreModal(row.dataset.id, row.dat
+      openScoreModal(row.dataset.id, row.dataset.name);
+    });
+  });
+}
+
+function openScoreModal(id, name) {
+  modalTargetId = id;
+  document.getElementById('modal-student-name').textContent = name;
+  document.getElementById('modal-student-id').textContent = `学号：${id}`;
+
+  const stu = students.find(s => String(s.id) === String(id));
+  const today = Number(stu?.todayScore || 0);
+  const total = Number(stu?.totalScore || 0);
+  const scoreEl = document.getElementById('modal-student-score');
+  if (scoreEl) {
+    scoreEl.textContent = `当前：本周 ${formatScore(today)} / 累计 ${formatScore(total)}`;
+  }
+
+  document.getElementById('custom-delta').value = '';
+  scoreModal.classList.remove('hidden');
+  setIgnoreMouse(false);
+}
+
+function closeScoreModal() {
+  scoreModal.classList.add('hidden');
+  modalTargetId = null;
+  if (currentMode !== 'pen') setIgnoreMouse(!isPointInteractive(lastMouseX, lastMouseY));
+}
+
+async function applyScore(delta) {
+  const d = Number(delta);
+  if (!modalTargetId || !Number.isFinite(d) || d === 0) return;
+
+  try {
+    const updated = await window.orbAPI.addScore({ id: modalTargetId, delta: d });
+    if (Array.isArray(updated) && updated.length) {
+      students = updated;
+    } else {
+      const s = students.find(x => String(x.id) === String(modalTargetId));
+      if (s) {
+        s.todayScore = Number(s.todayScore || 0) + d;
+        s.totalScore = Number(s.totalScore || 0) + d;
+      }
+    }
+  } catch (err) {
+    console.error('addScore error:', err);
+  }
+
+  closeScoreModal();
+  renderStudentList(document.getElementById('search-input').value);
+}
+
+scoreModal.querySelectorAll('.quick-btns button').forEach((btn) => {
+  btn.addEventListener('click', () => applyScore(Number(btn.dataset.delta)));
+});
+
+document.getElementById('confirm-custom').addEventListener('click', () => {
+  const val = Number(document.getElementById('custom-delta').value);
+  if (Number.isFinite(val) && val !== 0) applyScore(val);
+});
+
+document.getElementById('close-modal').addEventListener('click', closeScoreModal);
+document.getElementById('search-input').addEventListener('input', (e) => renderStudentList(e.target.value));
+document.getElementById('close-score').addEventListener('click', () => switchMode('normal'));
+
+/* ==================== 随机选人 ==================== */
+document.getElementById('pick-btn').addEventListener('click', () => {
+  const resultEl = document.getElementById('pick-result');
+  if (!students.length) { resultEl.textContent = '暂无学生名单'; return; }
+  const count = Math.max(1, Math.min(5, parseInt(document.getElementById('pick-count').value, 10) || 1));
+  const pool = [...students];
+  for (let i = pool.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [pool[i], pool[j]] = [pool[j], pool[i]];
+  }
+  resultEl.textContent = pool.slice(0, Math.min(count, pool.length)).map((s) => s.name).join('、');
+});
+
+document.getElementById('close-random').addEventListener('click', () => switchMode('normal'));
+
+window.orbAPI.onDailySettled(async () => {
+  await loadStudents();
+  if (currentMode === 'score') renderStudentList();
+});
+
+loadStudents();
