@@ -1,7 +1,12 @@
-const { app, BrowserWindow, ipcMain, screen, dialog, shell } = require('electron');
+const { app, BrowserWindow, ipcMain, screen, dialog, shell, globalShortcut } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const { spawn, execFile } = require('child_process');
+
+// ==================== 全局状态 ====================
+let win = null;
+let penMode = false;
+let createTimer = null;
 
 // ==================== 单实例锁 ====================
 const gotTheLock = app.requestSingleInstanceLock();
@@ -10,73 +15,218 @@ if (!gotTheLock) {
   app.quit();
 } else {
   app.on('second-instance', () => {
+    // 如果还在开机延迟阶段，直接取消延迟
+    if (createTimer) {
+      clearTimeout(createTimer);
+      createTimer = null;
+    }
+
     BrowserWindow.getAllWindows().forEach((w) => {
       if (!w.isDestroyed()) w.destroy();
     });
     win = null;
     penMode = false;
-    if (app.isReady()) createWindow();
+
+    if (app.isReady()) {
+      createWindow();
+    }
   });
 }
 
-let win;
-let penMode = false;
+const isAutoStartLaunch = process.argv.includes('--hidden');
 
 const getStudentsFile = () => path.join(app.getPath('userData'), 'students.json');
 const getConfigFile = () => path.join(app.getPath('userData'), 'config.json');
 
+// ==================== 开机自启（安全修复版） ====================
+function isTempPortablePath(exePath) {
+  if (!exePath) return true;
+  const p = String(exePath).toLowerCase();
+  return (
+    p.includes('\\appdata\\local\\temp\\') ||
+    p.includes('\\windows\\temp\\') ||
+    p.includes('\\temp\\')
+  );
+}
+
+function resolveStableExePath() {
+  try {
+    const portableFile = process.env.PORTABLE_EXECUTABLE_FILE;
+    if (portableFile && fs.existsSync(portableFile) && !isTempPortablePath(portableFile)) {
+      return portableFile;
+    }
+  } catch {}
+
+  try {
+    if (process.execPath && fs.existsSync(process.execPath) && !isTempPortablePath(process.execPath)) {
+      return process.execPath;
+    }
+  } catch {}
+
+  return '';
+}
+
+function cleanupInvalidAutoLaunch() {
+  try {
+    const current = app.getLoginItemSettings();
+    if (!current.openAtLogin) return;
+
+    const oldPath = current.path || '';
+    if (!oldPath || isTempPortablePath(oldPath) || !fs.existsSync(oldPath)) {
+      app.setLoginItemSettings({
+        openAtLogin: false,
+        name: 'FloatingOrb',
+      });
+    }
+  } catch (err) {
+    console.error('[AutoLaunch] cleanup error:', err);
+  }
+}
+
 function setupAutoLaunch() {
-  const exeName = path.basename(process.execPath);
-  app.setLoginItemSettings({
-    openAtLogin: true,
-    path: process.execPath,
-    args: ['--processStart', `"${exeName}"`, '--process-start-args', '--hidden'],
-  });
+  try {
+    cleanupInvalidAutoLaunch();
+
+    const stableExe = resolveStableExePath();
+    if (!stableExe) {
+      console.log('[AutoLaunch] 当前运行路径为临时路径，跳过开机自启注册');
+      return;
+    }
+
+    app.setLoginItemSettings({
+      openAtLogin: true,
+      name: 'FloatingOrb',
+      path: stableExe,
+      args: ['--hidden'],
+    });
+  } catch (err) {
+    console.error('[AutoLaunch] setup error (已忽略，不影响开机):', err);
+  }
+}
+
+// ==================== 窗口创建 ====================
+function getSafeWorkArea() {
+  try {
+    const display = screen.getPrimaryDisplay();
+    if (display && display.workAreaSize && display.workAreaSize.width > 0) {
+      return display.workAreaSize;
+    }
+  } catch {}
+  return { width: 1280, height: 720 };
+}
+
+function forcePassThrough(delayMs = 0) {
+  const run = () => {
+    if (!win || win.isDestroyed() || penMode) return;
+    try {
+      win.setIgnoreMouseEvents(true, { forward: true });
+    } catch (err) {
+      console.error('setIgnoreMouseEvents error:', err);
+    }
+  };
+
+  if (delayMs > 0) setTimeout(run, delayMs);
+  else run();
 }
 
 function createWindow() {
-  const { width, height } = screen.getPrimaryDisplay().workAreaSize;
+  try {
+    const { width, height } = getSafeWorkArea();
 
-  win = new BrowserWindow({
-    width,
-    height,
-    x: 0,
-    y: 0,
-    frame: false,
-    transparent: true,
-    alwaysOnTop: true,
-    skipTaskbar: true,
-    resizable: false,
-    hasShadow: false,
-    show: false,
-    webPreferences: {
-      preload: path.join(__dirname, 'preload.js'),
-      contextIsolation: true,
-      nodeIntegration: false,
-    },
-  });
+    win = new BrowserWindow({
+      width,
+      height,
+      x: 0,
+      y: 0,
+      frame: false,
+      transparent: true,
+      alwaysOnTop: true,
+      skipTaskbar: true,
+      resizable: false,
+      hasShadow: false,
+      show: false,
+      webPreferences: {
+        preload: path.join(__dirname, 'preload.js'),
+        contextIsolation: true,
+        nodeIntegration: false,
+      },
+    });
 
-  const ses = win.webContents.session;
-  ses.setPermissionRequestHandler((_wc, permission, callback) => {
-    if (permission === 'media') return callback(true);
-    callback(false);
-  });
-  ses.setPermissionCheckHandler((_wc, permission) => {
-    return permission === 'media';
-  });
+    const ses = win.webContents.session;
+    ses.setPermissionRequestHandler((_wc, permission, callback) => {
+      if (permission === 'media') return callback(true);
+      callback(false);
+    });
+    ses.setPermissionCheckHandler((_wc, permission) => {
+      return permission === 'media';
+    });
 
-  win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
+    win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
 
-  win.once('ready-to-show', () => {
-    win.showInactive();
-    win.setIgnoreMouseEvents(true, { forward: true });
-  });
+    win.once('ready-to-show', () => {
+      if (!win || win.isDestroyed()) return;
 
-  win.on('closed', () => {
-    win = null;
-  });
+      // 先开启穿透，再显示，避免开机瞬间遮挡桌面
+      penMode = false;
+      forcePassThrough(0);
+
+      win.showInactive();
+
+      // 多次补设穿透，防止显卡/桌面初始化期间首次设置未生效
+      forcePassThrough(600);
+      forcePassThrough(2000);
+    });
+
+    win.on('closed', () => {
+      win = null;
+    });
+
+    win.webContents.on('did-fail-load', (_e, code, desc) => {
+      console.error('Renderer load failed:', code, desc);
+      forcePassThrough(0);
+    });
+  } catch (err) {
+    console.error('createWindow error:', err);
+  }
 }
 
+function scheduleCreateWindow() {
+  // 开机自启延迟 4 秒，等桌面/任务栏稳定后再创建全屏透明窗口
+  if (isAutoStartLaunch) {
+    console.log('[AutoLaunch] 开机自启模式，4 秒后创建悬浮球窗口');
+    createTimer = setTimeout(() => {
+      createTimer = null;
+      createWindow();
+    }, 4000);
+  } else {
+    createWindow();
+  }
+}
+
+// ==================== 紧急恢复热键 ====================
+function registerSafetyShortcuts() {
+  try {
+    globalShortcut.register('CommandOrControl+Alt+Shift+Q', () => {
+      app.quit();
+    });
+
+    globalShortcut.register('CommandOrControl+Alt+Shift+P', () => {
+      if (!win || win.isDestroyed()) return;
+      penMode = !penMode;
+      try {
+        if (penMode) {
+          win.setIgnoreMouseEvents(false);
+        } else {
+          win.setIgnoreMouseEvents(true, { forward: true });
+        }
+      } catch {}
+    });
+  } catch (err) {
+    console.error('registerSafetyShortcuts error:', err);
+  }
+}
+
+// ==================== IPC：窗口穿透与拖拽 ====================
 ipcMain.on('set-ignore-mouse-events', (_event, ignore, options) => {
   if (!win || win.isDestroyed()) return;
   if (ignore) {
@@ -93,16 +243,16 @@ ipcMain.on('window-drag', (_event, { dx, dy }) => {
 });
 
 ipcMain.on('set-pen-mode', (_event, enabled) => {
-  penMode = enabled;
+  penMode = Boolean(enabled);
   if (!win || win.isDestroyed()) return;
-  if (enabled) {
+  if (penMode) {
     win.setIgnoreMouseEvents(false);
   } else {
     win.setIgnoreMouseEvents(true, { forward: true });
   }
 });
 
-/* ==================== 学生数据读写 ==================== */
+// ==================== 学生数据读写 ====================
 function readStudents() {
   try {
     const file = getStudentsFile();
@@ -137,7 +287,7 @@ ipcMain.handle('add-score', (_e, { id, delta }) => {
   return list;
 });
 
-/* ==================== 配置读写 ==================== */
+// ==================== 配置读写 ====================
 function readConfig() {
   try {
     const file = getConfigFile();
@@ -154,7 +304,7 @@ function writeConfig(cfg) {
   fs.writeFileSync(file, JSON.stringify(cfg, null, 2), 'utf8');
 }
 
-/* ==================== 展台摄像头配置 ==================== */
+// ==================== 展台摄像头配置 ====================
 ipcMain.handle('get-document-camera', () => {
   const cfg = readConfig();
   return cfg.documentCameraPath || '';
@@ -201,7 +351,7 @@ ipcMain.handle('launch-document-camera', async () => {
   }
 });
 
-/* ==================== 白板程序配置与启动（支持 exe / lnk） ==================== */
+// ==================== 白板程序配置与启动 ====================
 ipcMain.handle('get-whiteboard-app', () => {
   const cfg = readConfig();
   return cfg.whiteboardPath || '';
@@ -266,7 +416,7 @@ ipcMain.handle('launch-whiteboard-app', async () => {
   }
 });
 
-/* ==================== 自动查找并点击“体验白板”按钮 ==================== */
+// ==================== 自动查找并点击“体验白板” ====================
 ipcMain.handle('auto-click-whiteboard-enter', async () => {
   return new Promise((resolve) => {
     const psScript = `
@@ -350,7 +500,7 @@ if ($null -ne $el) {
   });
 });
 
-/* ==================== 多模态 AI 选人接口代理 ==================== */
+// ==================== 多模态 AI 选人代理 ====================
 ipcMain.handle('ai-vision-pick', async (_e, payload) => {
   try {
     const { endpoint, apiKey, model, imageBase64 } = payload || {};
@@ -411,7 +561,9 @@ ipcMain.handle('ai-vision-pick', async (_e, payload) => {
     if (typeof content === 'string') {
       const m = content.match(/\{[\s\S]*\}/);
       if (m) {
-        try { parsed = JSON.parse(m[0]); } catch {}
+        try {
+          parsed = JSON.parse(m[0]);
+        } catch {}
       }
     } else if (typeof content === 'object') {
       parsed = content;
@@ -427,7 +579,7 @@ ipcMain.handle('ai-vision-pick', async (_e, payload) => {
   }
 });
 
-/* ==================== 每周四 24:00 清零 ==================== */
+// ==================== 每周四 24:00 清零 ====================
 function settleWeekly() {
   const list = readStudents();
   list.forEach((s) => {
@@ -458,16 +610,37 @@ function scheduleWeeklySettlement() {
   }, delay);
 }
 
+// ==================== 应用生命周期 ====================
 if (gotTheLock) {
   app.whenReady().then(() => {
-    setupAutoLaunch();
-    createWindow();
+    try {
+      setupAutoLaunch();
+    } catch (err) {
+      console.error('setupAutoLaunch outer error:', err);
+    }
+
+    registerSafetyShortcuts();
+    scheduleCreateWindow();
     scheduleWeeklySettlement();
 
     app.on('activate', () => {
-      if (BrowserWindow.getAllWindows().length === 0) createWindow();
+      if (BrowserWindow.getAllWindows().length === 0) {
+        if (createTimer) {
+          clearTimeout(createTimer);
+          createTimer = null;
+        }
+        createWindow();
+      }
     });
   });
 
-  app.on('window-all-closed', () => {});
+  app.on('will-quit', () => {
+    try {
+      globalShortcut.unregisterAll();
+    } catch {}
+  });
+
+  app.on('window-all-closed', () => {
+    // 保持后台运行，不随窗口销毁退出
+  });
 }
