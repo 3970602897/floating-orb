@@ -10,6 +10,13 @@
 
 <canvas id="overlay-canvas"></canvas>
 
+<!-- 顶部提示型弹窗：打开白板提示 -->
+<div id="whiteboard-toast" class="wb-toast hidden">
+  <span class="wb-toast-icon">ℹ️</span>
+  <span class="wb-toast-text">正在自动打开白板，请稍等...(关闭弹窗即停止打开白板)</span>
+  <button id="wb-toast-close" class="wb-toast-close" title="关闭并停止">✕</button>
+</div>
+
 <!-- 悬浮球 -->
 <div id="orb" class="orb">
   <div class="orb-inner">
@@ -18,7 +25,7 @@
   </div>
 </div>
 
-<!-- 圆盘轮盘菜单 -->
+<!-- 8分区圆盘轮盘菜单 -->
 <div id="radial-menu" class="radial-wheel hidden">
   <svg class="wheel-svg" viewBox="0 0 360 360" id="wheel-svg"></svg>
 
@@ -71,7 +78,15 @@
     <span class="item-label">摄像头</span>
   </button>
 
-  <button class="wheel-item" data-action="undo" style="--idx:6">
+  <!-- 新增：白板 -->
+  <button class="wheel-item" data-action="whiteboard" style="--idx:6">
+    <span class="item-icon">
+      <svg viewBox="0 0 24 24"><path fill="currentColor" d="M3 4h18a2 2 0 012 2v10a2 2 0 01-2 2h-7v2h3v2H7v-2h3v-2H3a2 2 0 01-2-2V6a2 2 0 012-2zm0 2v10h18V6H3zm4 2h4v2H7V8zm6 0h4v2h-4V8zm-6 3h10v2H7v-2z"/></svg>
+    </span>
+    <span class="item-label">白板</span>
+  </button>
+
+  <button class="wheel-item" data-action="undo" style="--idx:7">
     <span class="item-icon">
       <svg viewBox="0 0 24 24"><path fill="currentColor" d="M10 7V3L4 9l6 6v-4.1c4.1 0 7 1.4 8.5 4.6-.5-5-3.4-8.5-8.5-8.5z"/></svg>
     </span>
