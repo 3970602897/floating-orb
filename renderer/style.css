@@ -296,6 +296,7 @@ html, body { width: 100%; height: 100%; overflow: hidden; background: transparen
 .stu-id { font-size: 11px; color: #9ca3af; }
 .stu-score { font-size: 12px; color: #10b981; font-weight: 600; text-align: right; }
 
+/* 弹窗 */
 .modal {
   position: fixed; inset: 0; z-index: 300;
   background: rgba(0,0,0,.35);
@@ -304,17 +305,47 @@ html, body { width: 100%; height: 100%; overflow: hidden; background: transparen
 }
 .modal-box {
   background: #ffffff; padding: 20px; border-radius: 16px;
-  width: 300px; color: #111827; text-align: center;
+  width: 320px; color: #111827; text-align: center;
   box-shadow: 0 16px 48px rgba(0,0,0,.25);
 }
+.score-modal-box { width: 330px; }
 .modal-title { font-size: 18px; font-weight: bold; margin-bottom: 4px; }
-.modal-sub { font-size: 12px; color: #6b7280; margin-bottom: 14px; }
-.quick-btns { display: flex; gap: 8px; justify-content: center; margin-bottom: 14px; }
+.modal-sub { font-size: 12px; color: #6b7280; margin-bottom: 8px; }
+
+.modal-current {
+  font-size: 12px;
+  font-weight: 600;
+  color: #374151;
+  background: #f3f4f6;
+  border-radius: 8px;
+  padding: 6px 8px;
+  margin-bottom: 10px;
+}
+
+.score-section-label {
+  font-size: 11px;
+  font-weight: 700;
+  color: #6b7280;
+  text-align: left;
+  margin: 8px 2px 6px;
+}
+.deduct-label { color: #dc2626; }
+
+.quick-btns { display: flex; gap: 8px; justify-content: center; margin-bottom: 10px; }
 .quick-btns button {
   flex: 1; padding: 8px 0; border-radius: 8px; border: none;
   background: #eff6ff; color: #2563eb; font-weight: 700; cursor: pointer;
 }
 .quick-btns button:hover { background: #dbeafe; }
+
+.deduct-btns button {
+  background: #fef2f2;
+  color: #dc2626;
+}
+.deduct-btns button:hover {
+  background: #fee2e2;
+}
+
 .custom-score { display: flex; gap: 8px; margin-bottom: 12px; }
 .custom-score input {
   flex: 1; padding: 8px; border-radius: 8px;
