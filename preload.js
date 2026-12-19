@@ -14,5 +14,7 @@ contextBridge.exposeInMainWorld('orbAPI', {
   clearDocumentCamera: () => ipcRenderer.invoke('clear-document-camera'),
   launchDocumentCamera: () => ipcRenderer.invoke('launch-document-camera'),
 
+  aiVisionPick: (payload) => ipcRenderer.invoke('ai-vision-pick', payload),
+
   onDailySettled: (cb) => ipcRenderer.on('daily-settled', cb),
 });
