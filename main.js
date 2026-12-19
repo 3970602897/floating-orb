@@ -1,7 +1,7 @@
-const { app, BrowserWindow, ipcMain, screen, dialog } = require('electron');
+const { app, BrowserWindow, ipcMain, screen, dialog, shell } = require('electron');
 const path = require('path');
 const fs = require('fs');
-const { spawn } = require('child_process');
+const { spawn, execFile } = require('child_process');
 
 // ==================== 单实例锁 ====================
 const gotTheLock = app.requestSingleInstanceLock();
@@ -137,7 +137,7 @@ ipcMain.handle('add-score', (_e, { id, delta }) => {
   return list;
 });
 
-/* ==================== 展台摄像头配置 ==================== */
+/* ==================== 配置读写 ==================== */
 function readConfig() {
   try {
     const file = getConfigFile();
@@ -154,6 +154,7 @@ function writeConfig(cfg) {
   fs.writeFileSync(file, JSON.stringify(cfg, null, 2), 'utf8');
 }
 
+/* ==================== 展台摄像头配置 ==================== */
 ipcMain.handle('get-document-camera', () => {
   const cfg = readConfig();
   return cfg.documentCameraPath || '';
@@ -198,6 +199,155 @@ ipcMain.handle('launch-document-camera', async () => {
   } catch (err) {
     return { ok: false, error: String(err) };
   }
+});
+
+/* ==================== 白板程序配置与启动（支持 exe / lnk） ==================== */
+ipcMain.handle('get-whiteboard-app', () => {
+  const cfg = readConfig();
+  return cfg.whiteboardPath || '';
+});
+
+ipcMain.handle('choose-whiteboard-app', async () => {
+  const result = await dialog.showOpenDialog(win || undefined, {
+    title: '选择白板程序 (.exe 或桌面快捷方式 .lnk)',
+    properties: ['openFile'],
+    filters: [
+      { name: '白板程序或快捷方式', extensions: ['exe', 'lnk'] },
+      { name: '所有文件', extensions: ['*'] },
+    ],
+  });
+  if (result.canceled || !result.filePaths.length) return null;
+  const exePath = result.filePaths[0];
+  const cfg = readConfig();
+  cfg.whiteboardPath = exePath;
+  writeConfig(cfg);
+  return exePath;
+});
+
+ipcMain.handle('clear-whiteboard-app', () => {
+  const cfg = readConfig();
+  delete cfg.whiteboardPath;
+  writeConfig(cfg);
+  return true;
+});
+
+ipcMain.handle('launch-whiteboard-app', async () => {
+  const cfg = readConfig();
+  const targetPath = cfg.whiteboardPath;
+  if (!targetPath) return { ok: false, needChoose: true };
+  if (!fs.existsSync(targetPath)) {
+    return { ok: false, needChoose: true, error: '白板程序路径不存在，请重新选择' };
+  }
+
+  try {
+    if (targetPath.toLowerCase().endsWith('.lnk')) {
+      const child = spawn('cmd.exe', ['/c', 'start', '', targetPath], {
+        detached: true,
+        stdio: 'ignore',
+        windowsHide: true,
+      });
+      child.unref();
+    } else {
+      const child = spawn(targetPath, [], {
+        detached: true,
+        stdio: 'ignore',
+        windowsHide: false,
+      });
+      child.unref();
+    }
+    return { ok: true, path: targetPath };
+  } catch (err) {
+    try {
+      await shell.openPath(targetPath);
+      return { ok: true, path: targetPath };
+    } catch (e2) {
+      return { ok: false, error: String(err || e2) };
+    }
+  }
+});
+
+/* ==================== 自动查找并点击“体验白板”按钮 ==================== */
+ipcMain.handle('auto-click-whiteboard-enter', async () => {
+  return new Promise((resolve) => {
+    const psScript = `
+Add-Type -AssemblyName UIAutomationClient
+Add-Type -AssemblyName UIAutomationTypes
+Add-Type @"
+using System;
+using System.Runtime.InteropServices;
+public class MouseClick {
+    [DllImport("user32.dll")]
+    public static extern bool SetCursorPos(int X, int Y);
+    [DllImport("user32.dll")]
+    public static extern void mouse_event(uint dwFlags, uint dx, uint dy, uint dwData, UIntPtr dwExtraInfo);
+    public static void LeftClick(int x, int y) {
+        SetCursorPos(x, y);
+        System.Threading.Thread.Sleep(50);
+        mouse_event(0x0002, 0, 0, 0, UIntPtr.Zero);
+        System.Threading.Thread.Sleep(50);
+        mouse_event(0x0004, 0, 0, 0, UIntPtr.Zero);
+    }
+}
+"@
+$root = [System.Windows.Automation.AutomationElement]::RootElement
+$el = $null
+try {
+    $cond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty, "体验白板")
+    $el = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $cond)
+} catch {}
+if ($null -eq $el) {
+    try {
+        $wins = $root.FindAll([System.Windows.Automation.TreeScope]::Children, [System.Windows.Automation.Condition]::TrueCondition)
+        foreach ($w in $wins) {
+            try {
+                $all = $w.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
+                foreach ($item in $all) {
+                    $n = $item.Current.Name
+                    if ($n -and $n.Contains("体验白板")) {
+                        $el = $item
+                        break
+                    }
+                }
+            } catch {}
+            if ($null -ne $el) { break }
+        }
+    } catch {}
+}
+if ($null -ne $el) {
+    $pattern = $null
+    if ($el.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$pattern)) {
+        $pattern.Invoke()
+        Write-Output "INVOKED"
+    } else {
+        $rect = $el.Current.BoundingRectangle
+        if ($rect.Width -gt 0 -and $rect.Height -gt 0) {
+            $cx = [int]($rect.Left + $rect.Width / 2)
+            $cy = [int]($rect.Top + $rect.Height / 2)
+            [MouseClick]::LeftClick($cx, $cy)
+            Write-Output "CLICKED"
+        } else {
+            Write-Output "NO_RECT"
+        }
+    }
+} else {
+    Write-Output "NOT_FOUND"
+}
+`;
+    execFile(
+      'powershell.exe',
+      ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', psScript],
+      { timeout: 6000, windowsHide: true },
+      (err, stdout) => {
+        if (err) {
+          resolve({ ok: false, clicked: false, error: String(err) });
+          return;
+        }
+        const out = String(stdout || '').trim();
+        const clicked = out.includes('INVOKED') || out.includes('CLICKED');
+        resolve({ ok: true, clicked, raw: out });
+      }
+    );
+  });
 });
 
 /* ==================== 多模态 AI 选人接口代理 ==================== */
