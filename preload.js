@@ -2,6 +2,7 @@ const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('orbAPI', {
   setIgnoreMouseEvents: (ignore, options) => ipcRenderer.send('set-ignore-mouse-events', ignore, options),
+  setInteractiveRects: (rects) => ipcRenderer.send('set-interactive-rects', rects),
   dragWindow: (dx, dy) => ipcRenderer.send('window-drag', { dx, dy }),
   setPenMode: (enabled) => ipcRenderer.send('set-pen-mode', enabled),
 
