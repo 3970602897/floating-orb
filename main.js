@@ -3,7 +3,6 @@ const path = require('path');
 const fs = require('fs');
 const { spawn, execFile, execFileSync } = require('child_process');
 
-// ==================== 全局状态 ====================
 let win = null;
 let penMode = false;
 let createTimer = null;
@@ -11,9 +10,12 @@ let passThroughTimers = [];
 let isQuitting = false;
 let pendingSecondInstance = false;
 
+// 触屏兼容：窗口形状裁剪模式
+let shapeMode = false;
+let lastInteractiveRects = [];
+
 const isAutoStartLaunch = process.argv.includes('--hidden');
 
-// ==================== 日志 ====================
 function writeLog(msg) {
   try {
     const dir = app.getPath('userData');
@@ -34,7 +36,6 @@ process.on('unhandledRejection', (reason) => {
   writeLog('unhandledRejection: ' + String(reason));
 });
 
-// ==================== 单实例锁 ====================
 const gotTheLock = app.requestSingleInstanceLock();
 
 if (!gotTheLock) {
@@ -42,7 +43,6 @@ if (!gotTheLock) {
 } else {
   app.on('second-instance', () => {
     if (isQuitting) return;
-
     clearCreateTimer();
 
     if (!app.isReady()) {
@@ -55,11 +55,12 @@ if (!gotTheLock) {
     });
     win = null;
     penMode = false;
+    shapeMode = false;
+    lastInteractiveRects = [];
     clearPassThroughTimers();
     createWindow();
   });
 
-  // ==================== 路径与自启 ====================
   const getStudentsFile = () => path.join(app.getPath('userData'), 'students.json');
   const getConfigFile = () => path.join(app.getPath('userData'), 'config.json');
   const getHistoryFile = () => path.join(app.getPath('userData'), 'history.json');
@@ -133,16 +134,14 @@ if (!gotTheLock) {
 
   function cleanupInvalidAutoLaunch() {
     try {
-      // 清理旧版可能留下的其它启动项名称
       deleteRunValue('floating-teacher-orb');
-
       const existing = queryRunValue(RUN_VALUE_NAME);
       if (!existing) return;
-
       const lower = existing.toLowerCase();
-      const hasTemp = lower.includes('\\appdata\\local\\temp\\') || lower.includes('\\windows\\temp\\');
+      const hasTemp =
+        lower.includes('\\appdata\\local\\temp\\') ||
+        lower.includes('\\windows\\temp\\');
       const hasExe = lower.includes('.exe');
-
       if (hasTemp || !hasExe) {
         deleteRunValue(RUN_VALUE_NAME);
         writeLog('已清理无效开机启动项');
@@ -155,13 +154,11 @@ if (!gotTheLock) {
   function setupAutoLaunch() {
     try {
       cleanupInvalidAutoLaunch();
-
       const stableExe = resolveStableExePath();
       if (!stableExe) {
         writeLog('当前为临时运行路径，跳过开机自启注册');
         return;
       }
-
       deleteRunValue(RUN_VALUE_NAME);
       const ok = writeRunValue(RUN_VALUE_NAME, stableExe);
       writeLog(`开机自启注册${ok ? '成功' : '失败'}: ${stableExe}`);
@@ -170,7 +167,6 @@ if (!gotTheLock) {
     }
   }
 
-  // ==================== 定时器管理 ====================
   function clearCreateTimer() {
     if (createTimer) {
       clearTimeout(createTimer);
@@ -184,14 +180,12 @@ if (!gotTheLock) {
   }
 
   function schedulePassThrough(delayMs) {
-    const timer = setTimeout(() => {
-      forcePassThroughNow();
-    }, delayMs);
+    const timer = setTimeout(() => forcePassThroughNow(), delayMs);
     passThroughTimers.push(timer);
   }
 
   function forcePassThroughNow() {
-    if (!win || win.isDestroyed() || penMode || isQuitting) return;
+    if (!win || win.isDestroyed() || penMode || isQuitting || shapeMode) return;
     try {
       win.setIgnoreMouseEvents(true, { forward: true });
     } catch (err) {
@@ -199,7 +193,6 @@ if (!gotTheLock) {
     }
   }
 
-  // ==================== 窗口创建 ====================
   function getSafeWorkArea() {
     try {
       const display = screen.getPrimaryDisplay();
@@ -219,6 +212,8 @@ if (!gotTheLock) {
       }
 
       clearPassThroughTimers();
+      shapeMode = false;
+      lastInteractiveRects = [];
       const area = getSafeWorkArea();
 
       win = new BrowserWindow({
@@ -253,12 +248,9 @@ if (!gotTheLock) {
 
       win.once('ready-to-show', () => {
         if (!win || win.isDestroyed() || isQuitting) return;
-
         penMode = false;
         forcePassThroughNow();
         win.showInactive();
-
-        // 多次补设穿透，防止开机/显卡初始化期间失效
         schedulePassThrough(600);
         schedulePassThrough(2000);
         writeLog('悬浮球窗口已显示');
@@ -266,6 +258,8 @@ if (!gotTheLock) {
 
       win.on('closed', () => {
         win = null;
+        shapeMode = false;
+        lastInteractiveRects = [];
         clearPassThroughTimers();
       });
 
@@ -290,20 +284,18 @@ if (!gotTheLock) {
     }
   }
 
-  // ==================== 急救热键 ====================
   function registerSafetyShortcuts() {
     try {
       globalShortcut.register('CommandOrControl+Alt+Shift+Q', () => {
         isQuitting = true;
         app.quit();
       });
-
       globalShortcut.register('CommandOrControl+Alt+Shift+P', () => {
         if (!win || win.isDestroyed()) return;
         penMode = !penMode;
         try {
           if (penMode) win.setIgnoreMouseEvents(false);
-          else win.setIgnoreMouseEvents(true, { forward: true });
+          else if (!shapeMode) win.setIgnoreMouseEvents(true, { forward: true });
         } catch {}
       });
     } catch (err) {
@@ -311,9 +303,65 @@ if (!gotTheLock) {
     }
   }
 
-  // ==================== IPC ====================
+  // ==================== 触屏兼容：可交互区域形状 ====================
+  function applyInteractiveShape(rects) {
+    if (!win || win.isDestroyed()) return;
+
+    if (!Array.isArray(rects) || !rects.length) {
+      try {
+        if (typeof win.setShape === 'function') win.setShape([]);
+      } catch {}
+      shapeMode = false;
+      lastInteractiveRects = [];
+      try {
+        win.setIgnoreMouseEvents(true, { forward: true });
+      } catch {}
+      return;
+    }
+
+    const cleaned = rects
+      .map((r) => ({
+        x: Math.max(0, Math.round(Number(r.x) || 0)),
+        y: Math.max(0, Math.round(Number(r.y) || 0)),
+        width: Math.max(1, Math.round(Number(r.width) || 1)),
+        height: Math.max(1, Math.round(Number(r.height) || 1)),
+      }))
+      .filter((r) => r.width > 0 && r.height > 0);
+
+    try {
+      if (typeof win.setShape === 'function') {
+        win.setShape(cleaned);
+        win.setIgnoreMouseEvents(false);
+        shapeMode = true;
+        lastInteractiveRects = cleaned;
+      } else {
+        shapeMode = false;
+        // 回退：非穿透模式，由渲染层 hover 控制
+        win.setIgnoreMouseEvents(false);
+      }
+    } catch (err) {
+      writeLog('setShape failed, fallback: ' + String(err));
+      shapeMode = false;
+      try {
+        win.setShape([]);
+      } catch {}
+      try {
+        win.setIgnoreMouseEvents(false);
+      } catch {}
+    }
+  }
+
+  ipcMain.on('set-interactive-rects', (_e, rects) => {
+    applyInteractiveShape(rects);
+  });
+
   ipcMain.on('set-ignore-mouse-events', (_event, ignore, options) => {
     if (!win || win.isDestroyed()) return;
+    if (shapeMode) {
+      // 形状模式下由 setShape 决定命中区域，始终不整窗穿透
+      try { win.setIgnoreMouseEvents(false); } catch {}
+      return;
+    }
     if (ignore) win.setIgnoreMouseEvents(true, options || { forward: true });
     else win.setIgnoreMouseEvents(false);
   });
@@ -327,11 +375,30 @@ if (!gotTheLock) {
   ipcMain.on('set-pen-mode', (_event, enabled) => {
     penMode = Boolean(enabled);
     if (!win || win.isDestroyed()) return;
-    if (penMode) win.setIgnoreMouseEvents(false);
-    else win.setIgnoreMouseEvents(true, { forward: true });
+
+    if (penMode) {
+      try {
+        if (shapeMode && typeof win.setShape === 'function') {
+          const [w, h] = win.getContentSize();
+          win.setShape([{ x: 0, y: 0, width: w, height: h }]);
+          win.setIgnoreMouseEvents(false);
+        } else {
+          win.setIgnoreMouseEvents(false);
+        }
+      } catch {}
+    } else {
+      try {
+        if (shapeMode && lastInteractiveRects.length && typeof win.setShape === 'function') {
+          win.setShape(lastInteractiveRects);
+          win.setIgnoreMouseEvents(false);
+        } else if (!shapeMode) {
+          win.setIgnoreMouseEvents(true, { forward: true });
+        }
+      } catch {}
+    }
   });
 
-  // ==================== 数据读写 ====================
+  // ==================== 数据 ====================
   function readConfig() {
     try {
       const file = getConfigFile();
@@ -391,11 +458,7 @@ if (!gotTheLock) {
   });
 
   ipcMain.handle('load-history', () => readHistory());
-
-  ipcMain.handle('clear-history', () => {
-    writeHistory([]);
-    return [];
-  });
+  ipcMain.handle('clear-history', () => { writeHistory([]); return []; });
 
   // ==================== 展台摄像头 ====================
   ipcMain.handle('get-document-camera', () => readConfig().documentCameraPath || '');
@@ -435,7 +498,7 @@ if (!gotTheLock) {
     }
   });
 
-  // ==================== 白板程序 ====================
+  // ==================== 白板 ====================
   ipcMain.handle('get-whiteboard-app', () => readConfig().whiteboardPath || '');
 
   ipcMain.handle('choose-whiteboard-app', async () => {
@@ -488,7 +551,6 @@ if (!gotTheLock) {
     }
   });
 
-  // ==================== 自动点击“体验白板” ====================
   ipcMain.handle('auto-click-whiteboard-enter', async () => {
     return new Promise((resolve) => {
       const psScript = `
@@ -559,7 +621,7 @@ if ($null -ne $el) {
     });
   });
 
-  // ==================== AI 选人 ====================
+  // ==================== AI ====================
   ipcMain.handle('ai-vision-pick', async (_e, payload) => {
     try {
       const { endpoint, apiKey, model, imageBase64 } = payload || {};
@@ -603,7 +665,7 @@ if ($null -ne $el) {
     }
   });
 
-  // ==================== 每周四 24:00 清算 ====================
+  // ==================== 周清算 ====================
   function formatDateTime(ts) {
     const d = new Date(ts);
     const pad = (n) => String(n).padStart(2, '0');
@@ -637,10 +699,8 @@ if ($null -ne $el) {
       if (history.length > 50) history.length = 50;
       writeHistory(history);
     }
-
     list.forEach((s) => { s.todayScore = 0; });
     writeStudents(list);
-
     const cfg = readConfig();
     cfg.lastWeeklyReset = Date.now();
     writeConfig(cfg);
@@ -654,9 +714,8 @@ if ($null -ne $el) {
       if (recentTarget > last) {
         const list = readStudents();
         const hasNonZero = list.some((s) => Number(s.todayScore || 0) !== 0);
-        if (last > 0 || hasNonZero) {
-          archiveAndResetWeekly();
-        } else {
+        if (last > 0 || hasNonZero) archiveAndResetWeekly();
+        else {
           cfg.lastWeeklyReset = recentTarget;
           writeConfig(cfg);
         }
@@ -680,7 +739,6 @@ if ($null -ne $el) {
     const now = Date.now();
     const next = getNextThursdayMidnight().getTime();
     const delay = Math.max(1000, next - now);
-
     setTimeout(() => {
       if (isQuitting) return;
       archiveAndResetWeekly();
@@ -689,7 +747,6 @@ if ($null -ne $el) {
     }, delay);
   }
 
-  // ==================== 生命周期 ====================
   app.whenReady().then(() => {
     try { setupAutoLaunch(); } catch (e) { writeLog('setupAutoLaunch outer: ' + String(e)); }
     checkMissedWeeklyReset();
