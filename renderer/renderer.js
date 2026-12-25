@@ -7,7 +7,10 @@ if (!window.orbAPI) {
   ];
   let mockHistory = [];
   window.orbAPI = {
-    setIgnoreMouseEvents: () => {}, dragWindow: () => {}, setPenMode: () => {},
+    setIgnoreMouseEvents: () => {},
+    setInteractiveRects: () => {},
+    dragWindow: () => {},
+    setPenMode: () => {},
     loadStudents: async () => [...mock],
     saveStudents: async (list) => { mock = list; return true; },
     addScore: async ({ id, delta }) => {
@@ -32,7 +35,7 @@ if (!window.orbAPI) {
 }
 
 let currentMode = 'normal';
-let penTool = 'pen';
+let penTool = 'pen'; // pen | eraser | select | lasso
 let penColor = '#ff3b30';
 let penWidth = 4;
 let eraserWidth = 80;
@@ -41,6 +44,7 @@ let students = [];
 let dragState = null;
 let isMenuOpen = false;
 let modalTargetId = null;
+let draggingOrbShape = false;
 
 let isIgnoring = true;
 let pointerDownOnOrb = false;
@@ -60,12 +64,18 @@ let faceApiLoading = false;
 let wbTimer = null;
 let wbCancelled = false;
 
-// 橡皮擦预览范围
 let pointerPos = null;
 let tempEraserActive = false;
+let activePointerId = null;
 
-// 排行榜状态
-let lbMode = null; // 'all' | 'top3' | null
+// 选区/圈选
+let selectedIds = new Set();
+let marquee = null;
+let lassoPath = [];
+let lassoDrawing = false;
+
+// 排行榜
+let lbMode = null;
 let lbHideTimer = null;
 let lbRandomTimer = null;
 
@@ -110,7 +120,55 @@ function formatScore(n) {
   return v > 0 ? `+${v}` : `${v}`;
 }
 
-/* ==================== 轮盘生成 ==================== */
+/* ==================== 触屏可交互区域 ==================== */
+let shapeRaf = null;
+function isAnyModalOpen() {
+  return [scoreModal, manageModal, historyModal, confirmClearModal, cameraChoice, aiConfigModal]
+    .some(el => el && !el.classList.contains('hidden'));
+}
+
+function updateInteractiveShape() {
+  if (!window.orbAPI || !window.orbAPI.setInteractiveRects) return;
+  if (shapeRaf) cancelAnimationFrame(shapeRaf);
+  shapeRaf = requestAnimationFrame(() => {
+    shapeRaf = null;
+    const rects = [];
+    const full = { x: 0, y: 0, width: window.innerWidth, height: window.innerHeight };
+
+    if (currentMode === 'pen' || isAnyModalOpen() || draggingOrbShape) {
+      window.orbAPI.setInteractiveRects([full]);
+      return;
+    }
+
+    const orbRect = orb.getBoundingClientRect();
+    rects.push({
+      x: orbRect.left - 12,
+      y: orbRect.top - 12,
+      width: orbRect.width + 24,
+      height: orbRect.height + 24
+    });
+
+    if (isMenuOpen) {
+      const r = radialMenu.getBoundingClientRect();
+      if (r.width > 0) rects.push({ x: r.left, y: r.top, width: r.width, height: r.height });
+    }
+
+    [scorePanel, randomPanel, penToolbar, cameraPreview, whiteboardToast].forEach(el => {
+      if (!el || el.classList.contains('hidden')) return;
+      const r = el.getBoundingClientRect();
+      if (r.width > 0) rects.push({ x: r.left - 6, y: r.top - 6, width: r.width + 12, height: r.height + 12 });
+    });
+
+    if (lbMode === 'all' && !leaderboardWidget.classList.contains('hidden')) {
+      const r = leaderboardWidget.getBoundingClientRect();
+      if (r.width > 0) rects.push({ x: r.left, y: r.top, width: r.width, height: r.height });
+    }
+
+    window.orbAPI.setInteractiveRects(rects);
+  });
+}
+
+/* ==================== 轮盘 ==================== */
 function polarToCartesian(cx, cy, r, angleDeg) {
   const rad = (angleDeg * Math.PI) / 180;
   return { x: cx + r * Math.cos(rad), y: cy + r * Math.sin(rad) };
@@ -146,7 +204,9 @@ function buildWheelSvg() {
   wheelSvg.innerHTML = html;
 
   wheelSvg.querySelectorAll('.wheel-sector').forEach((sec) => {
-    sec.addEventListener('click', () => {
+    sec.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
       const idx = Number(sec.dataset.idx);
       const item = wheelItems[idx];
       if (item) handleWheelAction(item.dataset.action);
@@ -173,6 +233,7 @@ positionWheelItems();
 function updateOrbPosition() {
   orb.style.left = `${orbX}px`;
   orb.style.top = `${orbY}px`;
+  updateInteractiveShape();
 }
 updateOrbPosition();
 
@@ -203,13 +264,7 @@ function isInsideEl(el, x, y, pad = 0) {
 function isPointInteractive(x, y) {
   if (currentMode === 'pen') return true;
   if (pointerDownOnOrb || dragState || isMenuOpen) return true;
-  if (!scoreModal.classList.contains('hidden')) return true;
-  if (!manageModal.classList.contains('hidden')) return true;
-  if (!historyModal.classList.contains('hidden')) return true;
-  if (!confirmClearModal.classList.contains('hidden')) return true;
-  if (!cameraChoice.classList.contains('hidden')) return true;
-  if (!cameraPreview.classList.contains('hidden')) return true;
-  if (!aiConfigModal.classList.contains('hidden')) return true;
+  if (isAnyModalOpen()) return true;
   if (!whiteboardToast.classList.contains('hidden')) return true;
   if (lbMode === 'all' && isInsideEl(leaderboardWidget, x, y, 6)) return true;
 
@@ -218,15 +273,14 @@ function isPointInteractive(x, y) {
   if (isInsideEl(scorePanel, x, y, 8)) return true;
   if (isInsideEl(randomPanel, x, y, 8)) return true;
   if (isInsideEl(penToolbar, x, y, 8)) return true;
+  if (isInsideEl(cameraPreview, x, y, 8)) return true;
   return false;
 }
 
-/* ==================== 矢量画板引擎（含橡皮擦范围预览） ==================== */
+/* ==================== 矢量画板引擎 ==================== */
 let strokes = [];
 let historyStack = [];
 let activeStroke = null;
-let selectedIds = new Set();
-let marquee = null;
 let transformMode = null;
 let transformStart = null;
 
@@ -242,26 +296,62 @@ window.addEventListener('resize', () => {
   orbY = Math.min(orbY, window.innerHeight - 74);
   updateOrbPosition();
   if (isMenuOpen) updateWheelPosition();
+  updateInteractiveShape();
 });
 
+function snapshotState() {
+  return JSON.stringify({
+    strokes,
+    selected: [...selectedIds],
+    lasso: lassoPath
+  });
+}
+
 function saveHistory() {
-  historyStack.push(JSON.stringify(strokes));
-  if (historyStack.length > 40) historyStack.shift();
+  historyStack.push(snapshotState());
+  if (historyStack.length > 50) historyStack.shift();
+}
+
+function restoreSnapshot(snapshot) {
+  const data = JSON.parse(snapshot);
+  strokes = Array.isArray(data.strokes) ? data.strokes : [];
+  selectedIds = new Set(Array.isArray(data.selected) ? data.selected : []);
+  lassoPath = Array.isArray(data.lasso) ? data.lasso : [];
+  marquee = null;
+  transformMode = null;
+  transformStart = null;
+  activeStroke = null;
+  lassoDrawing = false;
+  tempEraserActive = false;
+  renderCanvas();
 }
 
 function undo() {
   if (!historyStack.length) return;
-  strokes = JSON.parse(historyStack.pop());
-  selectedIds.clear();
-  renderCanvas();
+  restoreSnapshot(historyStack.pop());
 }
 
 function clearAll() {
-  if (!strokes.length) return;
+  if (!strokes.length && !lassoPath.length) return;
   saveHistory();
   strokes = [];
   selectedIds.clear();
+  lassoPath = [];
+  marquee = null;
   renderCanvas();
+}
+
+function deleteSelected() {
+  if (!selectedIds.size) return;
+  saveHistory();
+  strokes = strokes.filter(s => !selectedIds.has(s.id));
+  selectedIds.clear();
+  lassoPath = [];
+  renderCanvas();
+}
+
+function isSelectionTool() {
+  return penTool === 'select' || penTool === 'lasso';
 }
 
 function getStrokeLocalInfo(s) {
@@ -326,6 +416,36 @@ function getSelectionBounds() {
   };
 }
 
+function pointInPolygon(x, y, poly) {
+  let inside = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const xi = poly[i].x, yi = poly[i].y;
+    const xj = poly[j].x, yj = poly[j].y;
+    const intersect = ((yi > y) !== (yj > y)) &&
+      (x < (xj - xi) * (y - yi) / (yj - yi + 1e-9) + xi);
+    if (intersect) inside = !inside;
+  }
+  return inside;
+}
+
+function selectStrokesInLasso(poly) {
+  selectedIds.clear();
+  if (!poly || poly.length < 3) return;
+  for (const s of strokes) {
+    const info = getStrokeLocalInfo(s);
+    let hit = false;
+    for (const p of s.points) {
+      const tp = transformPoint(s, p, info);
+      if (pointInPolygon(tp.x, tp.y, poly)) { hit = true; break; }
+    }
+    if (!hit) {
+      const c = transformPoint(s, { x: info.cx, y: info.cy }, info);
+      if (pointInPolygon(c.x, c.y, poly)) hit = true;
+    }
+    if (hit) selectedIds.add(s.id);
+  }
+}
+
 function drawEraserPreview() {
   if (currentMode !== 'pen' || !pointerPos) return;
   const activeEraser = penTool === 'eraser' || tempEraserActive;
@@ -381,6 +501,25 @@ function renderCanvas() {
     ctx.restore();
   }
 
+  // 圈选路径（保留圈住状态）
+  if (lassoPath.length > 1) {
+    ctx.save();
+    ctx.beginPath();
+    lassoPath.forEach((p, i) => {
+      if (i === 0) ctx.moveTo(p.x, p.y);
+      else ctx.lineTo(p.x, p.y);
+    });
+    if (!lassoDrawing && lassoPath.length > 2) ctx.closePath();
+    ctx.strokeStyle = '#8b5cf6';
+    ctx.lineWidth = 2.5;
+    ctx.setLineDash([6, 4]);
+    ctx.fillStyle = 'rgba(139, 92, 246, 0.10)';
+    if (!lassoDrawing && lassoPath.length > 2) ctx.fill();
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // 框选矩形
   if (marquee) {
     ctx.save();
     ctx.strokeStyle = '#3b82f6';
@@ -396,11 +535,13 @@ function renderCanvas() {
     ctx.restore();
   }
 
+  // 选中框 + 手柄
   const sb = getSelectionBounds();
-  if (sb && penTool === 'select') {
+  if (sb && isSelectionTool()) {
     ctx.save();
     ctx.strokeStyle = '#fbbf24';
     ctx.lineWidth = 2;
+    ctx.setLineDash([]);
     ctx.strokeRect(sb.minX, sb.minY, sb.maxX - sb.minX, sb.maxY - sb.minY);
     const handles = [
       { x: sb.minX, y: sb.minY }, { x: sb.maxX, y: sb.minY },
@@ -427,58 +568,85 @@ function renderCanvas() {
   drawEraserPreview();
 }
 
-canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+/* ==================== 画布触屏/鼠标统一 pointer 逻辑 ==================== */
+canvas.addEventListener('contextmenu', e => e.preventDefault());
 
-canvas.addEventListener('pointerdown', (e) => {
-  if (currentMode !== 'pen') return;
-  e.preventDefault();
-  const x = e.clientX, y = e.clientY;
-  pointerPos = { x, y };
+function startTemporaryEraser(x, y) {
+  tempEraserActive = true;
+  saveHistory();
+  activeStroke = {
+    id: Date.now() + Math.random(),
+    type: 'eraser',
+    color: '#000',
+    width: eraserWidth,
+    points: [{ x, y }],
+    tx: 0, ty: 0, scale: 1, rot: 0
+  };
+  strokes.push(activeStroke);
+  renderCanvas();
+}
 
-  if (e.button === 2) {
-    tempEraserActive = true;
+function beginTransformIfNeeded(x, y) {
+  const sb = getSelectionBounds();
+  if (!sb) return false;
+
+  const rotH = { x: sb.cx, y: sb.minY - 28 };
+  if (Math.hypot(x - rotH.x, y - rotH.y) < 18) {
     saveHistory();
-    activeStroke = {
-      id: Date.now() + Math.random(),
-      type: 'eraser', color: '#000', width: eraserWidth,
-      points: [{ x, y }], tx: 0, ty: 0, scale: 1, rot: 0
+    transformMode = 'rotate';
+    transformStart = {
+      mouseX: x, mouseY: y,
+      gcx: sb.gcx, gcy: sb.gcy,
+      origStrokes: JSON.parse(JSON.stringify(strokes))
     };
-    strokes.push(activeStroke);
-    renderCanvas();
-    return;
+    return true;
   }
 
-  if (penTool === 'select') {
-    const sb = getSelectionBounds();
-    if (sb) {
-      const rotH = { x: sb.cx, y: sb.minY - 28 };
-      if (Math.hypot(x - rotH.x, y - rotH.y) < 14) {
-        saveHistory();
-        transformMode = 'rotate';
-        transformStart = { mouseX: x, mouseY: y, gcx: sb.gcx, gcy: sb.gcy, origStrokes: JSON.parse(JSON.stringify(strokes)) };
-        return;
-      }
-      const corners = [
-        { x: sb.minX, y: sb.minY }, { x: sb.maxX, y: sb.minY },
-        { x: sb.maxX, y: sb.maxY }, { x: sb.minX, y: sb.maxY }
-      ];
-      for (const c of corners) {
-        if (Math.hypot(x - c.x, y - c.y) < 14) {
-          saveHistory();
-          transformMode = 'scale';
-          transformStart = { mouseX: x, mouseY: y, gcx: sb.gcx, gcy: sb.gcy, origStrokes: JSON.parse(JSON.stringify(strokes)) };
-          return;
-        }
-      }
-      if (x >= sb.minX && x <= sb.maxX && y >= sb.minY && y <= sb.maxY) {
-        saveHistory();
-        transformMode = 'move';
-        transformStart = { mouseX: x, mouseY: y, origStrokes: JSON.parse(JSON.stringify(strokes)) };
-        return;
-      }
+  const corners = [
+    { x: sb.minX, y: sb.minY }, { x: sb.maxX, y: sb.minY },
+    { x: sb.maxX, y: sb.maxY }, { x: sb.minX, y: sb.maxY }
+  ];
+  for (const c of corners) {
+    if (Math.hypot(x - c.x, y - c.y) < 18) {
+      saveHistory();
+      transformMode = 'scale';
+      transformStart = {
+        mouseX: x, mouseY: y,
+        gcx: sb.gcx, gcy: sb.gcy,
+        origStrokes: JSON.parse(JSON.stringify(strokes))
+      };
+      return true;
     }
+  }
+
+  if (x >= sb.minX - 8 && x <= sb.maxX + 8 && y >= sb.minY - 8 && y <= sb.maxY + 8) {
+    saveHistory();
+    transformMode = 'move';
+    transformStart = {
+      mouseX: x, mouseY: y,
+      origStrokes: JSON.parse(JSON.stringify(strokes))
+    };
+    return true;
+  }
+
+  return false;
+}
+
+function handleCanvasDown(x, y) {
+  if (isSelectionTool()) {
+    if (beginTransformIfNeeded(x, y)) return;
+
     selectedIds.clear();
-    marquee = { x1: x, y1: y, x2: x, y2: y };
+    marquee = null;
+    lassoPath = [];
+    lassoDrawing = false;
+
+    if (penTool === 'select') {
+      marquee = { x1: x, y1: y, x2: x, y2: y };
+    } else {
+      lassoPath = [{ x, y }];
+      lassoDrawing = true;
+    }
     renderCanvas();
     return;
   }
@@ -487,32 +655,70 @@ canvas.addEventListener('pointerdown', (e) => {
   activeStroke = {
     id: Date.now() + Math.random(),
     type: penTool === 'eraser' ? 'eraser' : 'pen',
-    color: penColor,
+    color: penTool === 'eraser' ? '#000' : penColor,
     width: penTool === 'eraser' ? eraserWidth : penWidth,
-    points: [{ x, y }], tx: 0, ty: 0, scale: 1, rot: 0
+    points: [{ x, y }],
+    tx: 0, ty: 0, scale: 1, rot: 0
   };
   strokes.push(activeStroke);
   renderCanvas();
+}
+
+canvas.addEventListener('pointerdown', (e) => {
+  if (currentMode !== 'pen') return;
+  if (activePointerId !== null) return;
+  if (e.pointerType === 'mouse' && e.button !== 0 && e.button !== 2) return;
+
+  e.preventDefault();
+  e.stopPropagation();
+  activePointerId = e.pointerId;
+  try { canvas.setPointerCapture(e.pointerId); } catch {}
+
+  pointerPos = { x: e.clientX, y: e.clientY };
+
+  if (e.button === 2) {
+    startTemporaryEraser(e.clientX, e.clientY);
+    return;
+  }
+
+  handleCanvasDown(e.clientX, e.clientY);
 });
 
 canvas.addEventListener('pointermove', (e) => {
   if (currentMode !== 'pen') return;
+  pointerPos = { x: e.clientX, y: e.clientY };
+
+  if (activePointerId !== null && e.pointerId !== activePointerId) return;
+  if (activePointerId === null && e.pointerType === 'touch') return;
+
   const x = e.clientX, y = e.clientY;
-  pointerPos = { x, y };
 
   if (activeStroke) {
     activeStroke.points.push({ x, y });
     renderCanvas();
     return;
   }
+
   if (marquee) {
-    marquee.x2 = x; marquee.y2 = y;
+    marquee.x2 = x;
+    marquee.y2 = y;
     renderCanvas();
     return;
   }
+
+  if (lassoDrawing) {
+    const last = lassoPath[lassoPath.length - 1];
+    if (!last || Math.hypot(x - last.x, y - last.y) >= 2) {
+      lassoPath.push({ x, y });
+    }
+    renderCanvas();
+    return;
+  }
+
   if (transformMode && transformStart) {
     const dx = x - transformStart.mouseX;
     const dy = y - transformStart.mouseY;
+
     if (transformMode === 'move') {
       strokes.forEach((s, i) => {
         if (!selectedIds.has(s.id)) return;
@@ -559,22 +765,33 @@ canvas.addEventListener('pointermove', (e) => {
     return;
   }
 
-  // 悬停橡皮擦时也要刷新预览圆
   if (penTool === 'eraser' || tempEraserActive) {
     renderCanvas();
   }
 });
 
-canvas.addEventListener('pointerup', (e) => {
-  if (currentMode !== 'pen') return;
-  if (e.button === 2) tempEraserActive = false;
-  activeStroke = null;
-  transformMode = null;
-  transformStart = null;
+function finishCanvasPointer(e) {
+  if (activePointerId === null) return;
+  if (e.pointerId !== activePointerId) return;
+
+  activePointerId = null;
+  try { canvas.releasePointerCapture(e.pointerId); } catch {}
+
+  if (tempEraserActive) tempEraserActive = false;
+
+  if (activeStroke) {
+    activeStroke = null;
+    renderCanvas();
+    return;
+  }
+
   if (marquee) {
-    const x1 = Math.min(marquee.x1, marquee.x2), y1 = Math.min(marquee.y1, marquee.y2);
-    const x2 = Math.max(marquee.x1, marquee.x2), y2 = Math.max(marquee.y1, marquee.y2);
+    const x1 = Math.min(marquee.x1, marquee.x2);
+    const y1 = Math.min(marquee.y1, marquee.y2);
+    const x2 = Math.max(marquee.x1, marquee.x2);
+    const y2 = Math.max(marquee.y1, marquee.y2);
     if (Math.abs(x2 - x1) > 4 || Math.abs(y2 - y1) > 4) {
+      selectedIds.clear();
       for (const s of strokes) {
         const b = getStrokeWorldBounds(s);
         if (b.maxX >= x1 && b.minX <= x2 && b.maxY >= y1 && b.minY <= y2) {
@@ -583,41 +800,78 @@ canvas.addEventListener('pointerup', (e) => {
       }
     }
     marquee = null;
+    renderCanvas();
+    return;
   }
+
+  if (lassoDrawing) {
+    lassoDrawing = false;
+    selectStrokesInLasso(lassoPath);
+    renderCanvas();
+    return;
+  }
+
+  transformMode = null;
+  transformStart = null;
   renderCanvas();
-});
+}
 
+canvas.addEventListener('pointerup', finishCanvasPointer);
+canvas.addEventListener('pointercancel', finishCanvasPointer);
 canvas.addEventListener('pointerleave', () => {
-  pointerPos = null;
-  tempEraserActive = false;
-  if (currentMode === 'pen') renderCanvas();
+  if (activePointerId === null) {
+    pointerPos = null;
+    tempEraserActive = false;
+    if (currentMode === 'pen') renderCanvas();
+  }
 });
 
-/* ==================== 悬浮球拖拽 ==================== */
-orb.addEventListener('mouseenter', () => {
-  if (currentMode !== 'pen') setIgnoreMouse(false);
-});
+// 阻止触屏浏览器手势打断画布
+window.addEventListener('touchmove', (e) => {
+  if (currentMode === 'pen') e.preventDefault();
+}, { passive: false });
 
-orb.addEventListener('mousedown', (e) => {
-  if (e.button !== 0) return;
-  e.preventDefault(); e.stopPropagation();
+/* ==================== 悬浮球拖拽（触屏 + 鼠标统一） ==================== */
+orb.addEventListener('pointerdown', (e) => {
+  if (e.pointerType === 'mouse' && e.button !== 0) return;
+  e.preventDefault();
+  e.stopPropagation();
+
   pointerDownOnOrb = true;
   setIgnoreMouse(false);
-  dragState = { startX: e.clientX, startY: e.clientY, lastX: e.clientX, lastY: e.clientY, moved: false };
+  draggingOrbShape = true;
+  updateInteractiveShape();
+
+  dragState = {
+    pointerId: e.pointerId,
+    pointerType: e.pointerType,
+    startX: e.clientX,
+    startY: e.clientY,
+    lastX: e.clientX,
+    lastY: e.clientY,
+    moved: false
+  };
+  try { orb.setPointerCapture(e.pointerId); } catch {}
 });
 
-window.addEventListener('mousemove', (e) => {
+window.addEventListener('pointermove', (e) => {
   lastMouseX = e.clientX;
   lastMouseY = e.clientY;
-  if (dragState) {
+
+  if (dragState && e.pointerId === dragState.pointerId) {
     const totalDx = e.clientX - dragState.startX;
     const totalDy = e.clientY - dragState.startY;
-    if (!dragState.moved && (Math.abs(totalDx) > 3 || Math.abs(totalDy) > 3)) dragState.moved = true;
+    const threshold = dragState.pointerType === 'touch' ? 10 : 3;
+    if (!dragState.moved && Math.hypot(totalDx, totalDy) > threshold) {
+      dragState.moved = true;
+    }
+
     if (dragState.moved) {
       const dx = e.clientX - dragState.lastX;
       const dy = e.clientY - dragState.lastY;
       dragState.lastX = e.clientX;
       dragState.lastY = e.clientY;
+
       orbX = Math.max(10, Math.min(window.innerWidth - 74, orbX + dx));
       orbY = Math.max(10, Math.min(window.innerHeight - 74, orbY + dy));
       updateOrbPosition();
@@ -625,22 +879,36 @@ window.addEventListener('mousemove', (e) => {
     setIgnoreMouse(false);
     return;
   }
+
   if (currentMode !== 'pen') {
+    const interactive = isPointInteractive(e.clientX, e.clientY);
+    setIgnoreMouse(!interactive);
+  }
+});
+
+window.addEventListener('pointerup', (e) => {
+  if (!dragState || e.pointerId !== dragState.pointerId) return;
+
+  const wasMoved = dragState.moved;
+  dragState = null;
+  pointerDownOnOrb = false;
+  draggingOrbShape = false;
+  updateInteractiveShape();
+
+  if (!wasMoved) {
+    toggleRadialMenu();
+  } else if (currentMode !== 'pen') {
     setIgnoreMouse(!isPointInteractive(e.clientX, e.clientY));
   }
 });
 
-window.addEventListener('mouseup', (e) => {
-  if (!dragState) return;
-  const wasMoved = dragState.moved;
-  dragState = null;
-  pointerDownOnOrb = false;
-  if (!wasMoved) toggleRadialMenu();
-  else if (currentMode !== 'pen') setIgnoreMouse(!isPointInteractive(e.clientX, e.clientY));
-});
-
-window.addEventListener('blur', () => {
-  dragState = null; pointerDownOnOrb = false;
+window.addEventListener('pointercancel', (e) => {
+  if (dragState && e.pointerId === dragState.pointerId) {
+    dragState = null;
+    pointerDownOnOrb = false;
+    draggingOrbShape = false;
+    updateInteractiveShape();
+  }
 });
 
 /* ==================== 轮盘与动作 ==================== */
@@ -648,21 +916,35 @@ function toggleRadialMenu(forceState) {
   const nextState = typeof forceState === 'boolean' ? forceState : !isMenuOpen;
   if (isMenuOpen === nextState) return;
   isMenuOpen = nextState;
+
   if (isMenuOpen) {
     setIgnoreMouse(false);
     updateWheelPosition();
     radialMenu.classList.remove('hidden');
-    requestAnimationFrame(() => radialMenu.classList.add('active'));
+    requestAnimationFrame(() => {
+      radialMenu.classList.add('active');
+      updateInteractiveShape();
+    });
     orb.style.opacity = '0.25';
   } else {
     radialMenu.classList.remove('active');
     orb.style.opacity = '1';
-    setTimeout(() => { if (!isMenuOpen) radialMenu.classList.add('hidden'); }, 220);
+    setTimeout(() => {
+      if (!isMenuOpen) {
+        radialMenu.classList.add('hidden');
+        updateInteractiveShape();
+      }
+    }, 220);
     if (currentMode !== 'pen') setIgnoreMouse(!isPointInteractive(lastMouseX, lastMouseY));
   }
+  updateInteractiveShape();
 }
 
-wheelCenter.addEventListener('click', (e) => { e.stopPropagation(); toggleRadialMenu(false); });
+wheelCenter.addEventListener('pointerdown', (e) => {
+  e.preventDefault();
+  e.stopPropagation();
+  toggleRadialMenu(false);
+});
 
 function handleWheelAction(action) {
   toggleRadialMenu(false);
@@ -677,13 +959,20 @@ function handleWheelAction(action) {
 }
 
 wheelItems.forEach((item) => {
-  item.addEventListener('click', (e) => { e.stopPropagation(); handleWheelAction(item.dataset.action); });
+  item.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    handleWheelAction(item.dataset.action);
+  });
 });
 
-window.addEventListener('mousedown', (e) => {
-  lastMouseX = e.clientX; lastMouseY = e.clientY;
-  if (isMenuOpen && !radialMenu.contains(e.target) && !orb.contains(e.target)) toggleRadialMenu(false);
-});
+window.addEventListener('pointerdown', (e) => {
+  lastMouseX = e.clientX;
+  lastMouseY = e.clientY;
+  if (isMenuOpen && !radialMenu.contains(e.target) && !orb.contains(e.target)) {
+    toggleRadialMenu(false);
+  }
+}, true);
 
 /* ==================== 白板流程 ==================== */
 async function startWhiteboardFlow(forceChoose = false) {
@@ -698,6 +987,7 @@ async function startWhiteboardFlow(forceChoose = false) {
 
   wbCancelled = false;
   whiteboardToast.classList.remove('hidden');
+  updateInteractiveShape();
   setIgnoreMouse(false);
 
   const launchRes = await window.orbAPI.launchWhiteboardApp();
@@ -707,7 +997,9 @@ async function startWhiteboardFlow(forceChoose = false) {
     const retry = await window.orbAPI.launchWhiteboardApp();
     if (!retry.ok) { stopWhiteboardFlow(); alert('启动白板程序失败：' + (retry.error || '未知错误')); return; }
   } else if (launchRes && !launchRes.ok) {
-    stopWhiteboardFlow(); alert('启动白板程序失败：' + (launchRes.error || '未知错误')); return;
+    stopWhiteboardFlow();
+    alert('启动白板程序失败：' + (launchRes.error || '未知错误'));
+    return;
   }
 
   if (wbTimer) clearTimeout(wbTimer);
@@ -722,12 +1014,16 @@ function stopWhiteboardFlow(restorePassThrough = true) {
   wbCancelled = true;
   if (wbTimer) { clearTimeout(wbTimer); wbTimer = null; }
   whiteboardToast.classList.add('hidden');
+  updateInteractiveShape();
   if (restorePassThrough && currentMode !== 'pen') {
     setIgnoreMouse(!isPointInteractive(lastMouseX, lastMouseY));
   }
 }
 
-wbToastClose.addEventListener('click', (e) => { e.stopPropagation(); stopWhiteboardFlow(true); });
+wbToastClose.addEventListener('click', (e) => {
+  e.stopPropagation();
+  stopWhiteboardFlow(true);
+});
 
 /* ==================== 摄像头 ==================== */
 function openCameraChoice() {
@@ -736,10 +1032,12 @@ function openCameraChoice() {
   cameraChoice.classList.remove('hidden');
   setIgnoreMouse(false);
   refreshDocCameraStatus();
+  updateInteractiveShape();
 }
 
 document.getElementById('close-camera-choice').addEventListener('click', () => {
   cameraChoice.classList.add('hidden');
+  updateInteractiveShape();
   if (currentMode !== 'pen') setIgnoreMouse(!isPointInteractive(lastMouseX, lastMouseY));
 });
 
@@ -760,7 +1058,10 @@ async function enumerateVideoDevices() {
 
 function populateCameraSelect(devices, currentId) {
   if (!cameraDeviceSelect) return;
-  if (!devices.length) { cameraDeviceSelect.innerHTML = '<option value="">未检测到摄像头</option>'; return; }
+  if (!devices.length) {
+    cameraDeviceSelect.innerHTML = '<option value="">未检测到摄像头</option>';
+    return;
+  }
   cameraDeviceSelect.innerHTML = devices.map((d, i) => {
     const label = d.label || `摄像头 ${i + 1}`;
     return `<option value="${d.deviceId}" ${d.deviceId === currentId ? 'selected' : ''}>${label}</option>`;
@@ -773,10 +1074,14 @@ async function openFrontCamera(preferredId = '') {
     const targetId = preferredId || selectedCameraId;
     let stream = null;
     if (targetId) {
-      try { stream = await navigator.mediaDevices.getUserMedia({ video: { deviceId: { exact: targetId } }, audio: false }); } catch { stream = null; }
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({ video: { deviceId: { exact: targetId } }, audio: false });
+      } catch { stream = null; }
     }
     if (!stream) {
-      try { stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user' }, audio: false }); } catch { stream = null; }
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user' }, audio: false });
+      } catch { stream = null; }
     }
     if (!stream) {
       const devices = await enumerateVideoDevices();
@@ -796,15 +1101,22 @@ async function openFrontCamera(preferredId = '') {
     const settings = track ? track.getSettings() : {};
     const currentId = settings.deviceId || targetId || '';
     populateCameraSelect(devices, currentId);
-    if (currentId) { selectedCameraId = currentId; localStorage.setItem('orb-camera-id', currentId); }
+    if (currentId) {
+      selectedCameraId = currentId;
+      localStorage.setItem('orb-camera-id', currentId);
+    }
     setTimeout(syncOverlaySize, 100);
+    updateInteractiveShape();
   } catch (err) {
     alert('无法打开前置摄像头：' + (err && err.message ? err.message : err));
   }
 }
 
 function stopCameraStream() {
-  if (cameraStream) { cameraStream.getTracks().forEach(t => t.stop()); cameraStream = null; }
+  if (cameraStream) {
+    cameraStream.getTracks().forEach(t => t.stop());
+    cameraStream = null;
+  }
 }
 
 function closeFrontCamera() {
@@ -812,6 +1124,7 @@ function closeFrontCamera() {
   cameraVideo.srcObject = null;
   cameraPreview.classList.add('hidden');
   clearCameraOverlay();
+  updateInteractiveShape();
   if (currentMode !== 'pen') setIgnoreMouse(!isPointInteractive(lastMouseX, lastMouseY));
 }
 
@@ -819,13 +1132,16 @@ document.getElementById('btn-front-camera').addEventListener('click', async () =
   cameraChoice.classList.add('hidden');
   await openFrontCamera();
 });
+
 document.getElementById('close-camera-preview').addEventListener('click', closeFrontCamera);
+
 cameraDeviceSelect.addEventListener('change', async (e) => {
   if (!e.target.value) return;
   selectedCameraId = e.target.value;
   localStorage.setItem('orb-camera-id', selectedCameraId);
   await openFrontCamera(selectedCameraId);
 });
+
 cameraMirror.addEventListener('change', () => {
   cameraVideo.classList.toggle('no-mirror', !cameraMirror.checked);
   drawCameraOverlay();
@@ -833,29 +1149,38 @@ cameraMirror.addEventListener('change', () => {
 
 const btnDocCamera = document.getElementById('btn-doc-camera');
 let docLongPressTimer = null, docLongPressed = false;
-btnDocCamera.addEventListener('mousedown', (e) => {
-  if (e.button !== 0) return;
+btnDocCamera.addEventListener('pointerdown', (e) => {
+  if (e.pointerType === 'mouse' && e.button !== 0) return;
   docLongPressed = false;
   clearTimeout(docLongPressTimer);
   docLongPressTimer = setTimeout(async () => {
     docLongPressed = true;
     const exePath = await window.orbAPI.chooseDocumentCamera();
-    if (exePath) { cameraChoice.classList.add('hidden'); await window.orbAPI.launchDocumentCamera(); }
+    if (exePath) {
+      cameraChoice.classList.add('hidden');
+      await window.orbAPI.launchDocumentCamera();
+      updateInteractiveShape();
+    }
   }, 650);
 });
-btnDocCamera.addEventListener('mouseup', async () => {
+btnDocCamera.addEventListener('pointerup', async () => {
   clearTimeout(docLongPressTimer);
   if (docLongPressed) return;
   const res = await window.orbAPI.launchDocumentCamera();
   if (res.needChoose) {
     const exePath = await window.orbAPI.chooseDocumentCamera();
-    if (exePath) { cameraChoice.classList.add('hidden'); await window.orbAPI.launchDocumentCamera(); }
+    if (exePath) {
+      cameraChoice.classList.add('hidden');
+      await window.orbAPI.launchDocumentCamera();
+      updateInteractiveShape();
+    }
   } else {
     cameraChoice.classList.add('hidden');
+    updateInteractiveShape();
     if (!res.ok) alert('启动展台程序失败：' + (res.error || '未知错误'));
   }
 });
-btnDocCamera.addEventListener('mouseleave', () => clearTimeout(docLongPressTimer));
+btnDocCamera.addEventListener('pointerleave', () => clearTimeout(docLongPressTimer));
 
 /* ==================== AI 选人 ==================== */
 function syncOverlaySize() {
@@ -873,10 +1198,10 @@ function clearCameraOverlay() {
   lastDetectedFaces = [];
   pickedFaceIndex = -1;
   aiPickBanner.classList.add('hidden');
-  aiBannerText('');
+  aiPickBanner.textContent = '';
+  if (aiStatusText) aiStatusText.textContent = '点击“AI选人”自动识别人像并抽取一人';
   drawCameraOverlay();
 }
-function aiBannerText(t) { if (aiStatusText) aiStatusText.textContent = t || '点击“AI选人”自动识别人像并抽取一人'; }
 
 function mapVideoBoxToOverlay(box) {
   const vw = cameraVideo.videoWidth, vh = cameraVideo.videoHeight;
@@ -895,6 +1220,7 @@ function drawCameraOverlay() {
   const octx = cameraOverlay.getContext('2d');
   octx.clearRect(0, 0, cameraOverlay.width, cameraOverlay.height);
   if (!lastDetectedFaces.length) return;
+
   lastDetectedFaces.forEach((f, idx) => {
     const m = mapVideoBoxToOverlay(f);
     if (!m) return;
@@ -905,14 +1231,20 @@ function drawCameraOverlay() {
     octx.fillStyle = isPicked ? 'rgba(34,197,94,0.16)' : 'rgba(56,189,248,0.10)';
     const pad = isPicked ? 4 : 0;
     const x = m.x - pad, y = m.y - pad, w = m.w + pad * 2, h = m.h + pad * 2;
-    octx.beginPath(); octx.roundRect(x, y, w, h, 8); octx.fill(); octx.stroke();
+    octx.beginPath();
+    octx.roundRect(x, y, w, h, 8);
+    octx.fill();
+    octx.stroke();
     const label = isPicked ? `AI 选中 #${idx + 1}` : `人像 #${idx + 1}`;
     octx.font = 'bold 12px "Microsoft YaHei", sans-serif';
     const tw = octx.measureText(label).width + 12;
     const ty = Math.max(2, y - 22);
     octx.fillStyle = isPicked ? '#16a34a' : 'rgba(15,23,42,0.85)';
-    octx.beginPath(); octx.roundRect(x, ty, tw, 20, 6); octx.fill();
-    octx.fillStyle = '#ffffff'; octx.fillText(label, x + 6, ty + 14);
+    octx.beginPath();
+    octx.roundRect(x, ty, tw, 20, 6);
+    octx.fill();
+    octx.fillStyle = '#ffffff';
+    octx.fillText(label, x + 6, ty + 14);
     octx.restore();
   });
 }
@@ -928,14 +1260,21 @@ function detectFacesLocalBySkin() {
   const data = octx.getImageData(0, 0, sw, sh).data;
   const total = sw * sh;
   const mask = new Uint8Array(total);
+
   for (let i = 0; i < total; i++) {
     const r = data[i * 4], g = data[i * 4 + 1], b = data[i * 4 + 2];
     const cb = 128 - 0.168736 * r - 0.331264 * g + 0.5 * b;
     const cr = 128 + 0.5 * r - 0.418688 * g - 0.081312 * b;
-    if (r > 55 && g > 30 && b > 15 && r > g && r > b && cb >= 77 && cb <= 135 && cr >= 133 && cr <= 180) mask[i] = 1;
+    if (r > 55 && g > 30 && b > 15 && r > g && r > b &&
+        cb >= 77 && cb <= 135 && cr >= 133 && cr <= 180) {
+      mask[i] = 1;
+    }
   }
+
   const visited = new Uint8Array(total);
-  const comps = [], stack = [];
+  const comps = [];
+  const stack = [];
+
   for (let y = 0; y < sh; y++) {
     for (let x = 0; x < sw; x++) {
       const idx = y * sw + x;
@@ -946,25 +1285,31 @@ function detectFacesLocalBySkin() {
         const cur = stack.pop();
         const cy = Math.floor(cur / sw), cx = cur % sw;
         area++;
-        if (cx < minX) minX = cx; if (cx > maxX) maxX = cx;
-        if (cy < minY) minY = cy; if (cy > maxY) maxY = cy;
-        for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
-          if (!dx && !dy) continue;
-          const nx = cx + dx, ny = cy + dy;
-          if (nx < 0 || ny < 0 || nx >= sw || ny >= sh) continue;
-          const ni = ny * sw + nx;
-          if (mask[ni] && !visited[ni]) { visited[ni] = 1; stack.push(ni); }
+        if (cx < minX) minX = cx;
+        if (cx > maxX) maxX = cx;
+        if (cy < minY) minY = cy;
+        if (cy > maxY) maxY = cy;
+        for (let dy = -1; dy <= 1; dy++) {
+          for (let dx = -1; dx <= 1; dx++) {
+            if (!dx && !dy) continue;
+            const nx = cx + dx, ny = cy + dy;
+            if (nx < 0 || ny < 0 || nx >= sw || ny >= sh) continue;
+            const ni = ny * sw + nx;
+            if (mask[ni] && !visited[ni]) { visited[ni] = 1; stack.push(ni); }
+          }
         }
       }
       comps.push({ minX, minY, maxX, maxY, area });
     }
   }
+
   const scaleX = vw / sw, scaleY = vh / sh;
   const candidates = [];
   for (const c of comps) {
     const w = c.maxX - c.minX + 1, h = c.maxY - c.minY + 1;
     const aspect = w / h;
-    if (c.area < total * 0.01 || w < 12 || h < 14 || aspect < 0.45 || aspect > 1.8) continue;
+    if (c.area < total * 0.01 || w < 12 || h < 14) continue;
+    if (aspect < 0.45 || aspect > 1.8) continue;
     if (c.area / (w * h) < 0.25) continue;
     const padX = w * 0.15, padY = h * 0.2;
     const x = Math.max(0, (c.minX - padX) * scaleX);
@@ -973,14 +1318,17 @@ function detectFacesLocalBySkin() {
     const bh = Math.min(vh - y, (h + padY * 2) * scaleY);
     candidates.push({ x, y, w: bw, h: bh, score: c.area });
   }
+
   candidates.sort((a, b) => b.score - a.score);
   const merged = [];
   for (const cand of candidates) {
     const overlap = merged.some(m => {
       const ix1 = Math.max(m.x, cand.x), iy1 = Math.max(m.y, cand.y);
-      const ix2 = Math.min(m.x + m.w, cand.x + cand.w), iy2 = Math.min(m.y + m.h, cand.y + cand.h);
+      const ix2 = Math.min(m.x + m.w, cand.x + cand.w);
+      const iy2 = Math.min(m.y + m.h, cand.y + cand.h);
       if (ix2 <= ix1 || iy2 <= iy1) return false;
-      return (ix2 - ix1) * (iy2 - iy1) > 0.25 * Math.min(m.w * m.h, cand.w * cand.h);
+      const inter = (ix2 - ix1) * (iy2 - iy1);
+      return inter > 0.25 * Math.min(m.w * m.h, cand.w * cand.h);
     });
     if (!overlap) merged.push(cand);
     if (merged.length >= 6) break;
@@ -991,7 +1339,9 @@ function detectFacesLocalBySkin() {
 function loadScript(src) {
   return new Promise((resolve, reject) => {
     const s = document.createElement('script');
-    s.src = src; s.onload = resolve; s.onerror = () => reject(new Error('load failed'));
+    s.src = src;
+    s.onload = resolve;
+    s.onerror = () => reject(new Error('script load failed'));
     document.head.appendChild(s);
   });
 }
@@ -1008,8 +1358,13 @@ async function ensureFaceApi() {
     ]);
     const MODEL_URL = 'https://cdn.jsdelivr.net/gh/vladmandic/face-api@master/model';
     await window.faceapi.nets.tinyFaceDetector.loadFromUri(MODEL_URL);
-    faceApiReady = true; faceApiLoading = false; return true;
-  } catch { faceApiLoading = false; return false; }
+    faceApiReady = true;
+    faceApiLoading = false;
+    return true;
+  } catch {
+    faceApiLoading = false;
+    return false;
+  }
 }
 
 async function detectFacesWithFaceApi() {
@@ -1017,9 +1372,14 @@ async function detectFacesWithFaceApi() {
   if (!ok || !window.faceapi) return null;
   try {
     const detections = await window.faceapi.detectAllFaces(
-      cameraVideo, new window.faceapi.TinyFaceDetectorOptions({ inputSize: 224, scoreThreshold: 0.35 })
+      cameraVideo,
+      new window.faceapi.TinyFaceDetectorOptions({ inputSize: 224, scoreThreshold: 0.35 })
     );
-    return detections.map(d => ({ x: d.box.x, y: d.box.y, w: d.box.width, h: d.box.height, score: d.score }));
+    return detections.map(d => ({
+      x: d.box.x, y: d.box.y,
+      w: d.box.width, h: d.box.height,
+      score: d.score
+    }));
   } catch { return null; }
 }
 
@@ -1029,7 +1389,8 @@ function captureVideoFrameBase64() {
   const maxW = 640;
   const scale = Math.min(1, maxW / vw);
   const c = document.createElement('canvas');
-  c.width = Math.round(vw * scale); c.height = Math.round(vh * scale);
+  c.width = Math.round(vw * scale);
+  c.height = Math.round(vh * scale);
   c.getContext('2d').drawImage(cameraVideo, 0, 0, c.width, c.height);
   return c.toDataURL('image/jpeg', 0.78);
 }
@@ -1040,22 +1401,38 @@ async function tryCloudAiPick() {
   const imageBase64 = captureVideoFrameBase64();
   if (!imageBase64) return null;
   aiStatusText.textContent = '正在请求多模态 AI 识别画面中的人…';
-  const res = await window.orbAPI.aiVisionPick({ endpoint: cfg.endpoint, apiKey: cfg.apiKey, model: cfg.model, imageBase64 });
+  const res = await window.orbAPI.aiVisionPick({
+    endpoint: cfg.endpoint, apiKey: cfg.apiKey, model: cfg.model, imageBase64
+  });
   if (!res || !res.ok || !res.data) return null;
   const box = res.data.box;
   if (!box) return null;
   const vw = cameraVideo.videoWidth, vh = cameraVideo.videoHeight;
   return {
-    faces: [{ x: Number(box.x) * vw, y: Number(box.y) * vh, w: Number(box.w) * vw, h: Number(box.h) * vh, score: 1 }],
-    pickedIndex: 0, count: Number(res.data.count) || 1, desc: res.data.desc || ''
+    faces: [{
+      x: Number(box.x) * vw, y: Number(box.y) * vh,
+      w: Number(box.w) * vw, h: Number(box.h) * vh, score: 1
+    }],
+    pickedIndex: 0,
+    count: Number(res.data.count) || 1,
+    desc: res.data.desc || ''
   };
 }
 
 async function runAiPickPerson() {
-  if (!cameraStream || cameraPreview.classList.contains('hidden')) { alert('请先打开前置摄像头'); return; }
-  if (!cameraVideo.videoWidth) { alert('摄像头还在初始化'); return; }
+  if (!cameraStream || cameraPreview.classList.contains('hidden')) {
+    alert('请先打开前置摄像头');
+    return;
+  }
+  if (!cameraVideo.videoWidth) {
+    alert('摄像头画面还在初始化，请稍候再试');
+    return;
+  }
   const btn = document.getElementById('ai-pick-btn');
-  btn.disabled = true; btn.textContent = '识别中…'; aiPickBanner.classList.add('hidden');
+  btn.disabled = true;
+  btn.textContent = '识别中…';
+  aiPickBanner.classList.add('hidden');
+
   try {
     const cloud = await tryCloudAiPick();
     if (cloud && cloud.faces.length) {
@@ -1067,9 +1444,11 @@ async function runAiPickPerson() {
       drawCameraOverlay();
       return;
     }
+
     let faces = await detectFacesWithFaceApi();
     if (!faces || !faces.length) faces = detectFacesLocalBySkin();
     lastDetectedFaces = faces;
+
     if (!faces.length) {
       pickedFaceIndex = -1;
       aiPickBanner.classList.remove('hidden');
@@ -1078,6 +1457,7 @@ async function runAiPickPerson() {
       drawCameraOverlay();
       return;
     }
+
     const picked = Math.floor(Math.random() * faces.length);
     pickedFaceIndex = picked;
     aiPickBanner.classList.remove('hidden');
@@ -1087,32 +1467,38 @@ async function runAiPickPerson() {
   } catch (err) {
     console.error(err);
   } finally {
-    btn.disabled = false; btn.textContent = '🤖 AI选人';
+    btn.disabled = false;
+    btn.textContent = '🤖 AI选人';
   }
 }
 
 document.getElementById('ai-pick-btn').addEventListener('click', runAiPickPerson);
 document.getElementById('ai-clear-btn').addEventListener('click', clearCameraOverlay);
 
-document.getElementById('open-ai-config').addEventListener('click', () => {
+function openAiConfig() {
   const cfg = JSON.parse(localStorage.getItem('orb-ai-config') || '{}');
   document.getElementById('ai-endpoint').value = cfg.endpoint || '';
   document.getElementById('ai-model').value = cfg.model || '';
   document.getElementById('ai-apikey').value = cfg.apiKey || '';
   aiConfigModal.classList.remove('hidden');
   setIgnoreMouse(false);
-});
-document.getElementById('close-ai-config').addEventListener('click', () => {
+  updateInteractiveShape();
+}
+function closeAiConfig() {
   aiConfigModal.classList.add('hidden');
+  updateInteractiveShape();
   if (currentMode !== 'pen') setIgnoreMouse(!isPointInteractive(lastMouseX, lastMouseY));
-});
+}
+
+document.getElementById('open-ai-config').addEventListener('click', openAiConfig);
+document.getElementById('close-ai-config').addEventListener('click', closeAiConfig);
 document.getElementById('save-ai-config').addEventListener('click', () => {
   localStorage.setItem('orb-ai-config', JSON.stringify({
     endpoint: document.getElementById('ai-endpoint').value.trim(),
     model: document.getElementById('ai-model').value.trim(),
     apiKey: document.getElementById('ai-apikey').value.trim()
   }));
-  document.getElementById('close-ai-config').click();
+  closeAiConfig();
 });
 document.getElementById('clear-ai-config').addEventListener('click', () => {
   localStorage.removeItem('orb-ai-config');
@@ -1126,8 +1512,10 @@ function switchMode(mode) {
   exitPenModeVisual();
   hideAllPanels();
   currentMode = mode;
-  if (mode === 'pen') enterPenMode();
-  else if (mode === 'score') {
+
+  if (mode === 'pen') {
+    enterPenMode();
+  } else if (mode === 'score') {
     scorePanel.classList.remove('hidden');
     renderStudentList();
     setIgnoreMouse(false);
@@ -1137,6 +1525,7 @@ function switchMode(mode) {
   } else {
     setIgnoreMouse(!isPointInteractive(lastMouseX, lastMouseY));
   }
+  updateInteractiveShape();
 }
 
 function hideAllPanels() {
@@ -1149,12 +1538,14 @@ function hideAllPanels() {
   confirmClearModal.classList.add('hidden');
   cameraChoice.classList.add('hidden');
   aiConfigModal.classList.add('hidden');
+  updateInteractiveShape();
 }
 
 function enterPenMode() {
   closeFrontCamera();
   penToolbar.classList.remove('hidden');
   canvas.classList.add('active');
+  updateInteractiveShape();
   window.orbAPI.setPenMode(true);
   isIgnoring = false;
   renderCanvas();
@@ -1169,9 +1560,12 @@ function exitPenModeVisual() {
   }
   activeStroke = null;
   marquee = null;
+  lassoDrawing = false;
   transformMode = null;
+  transformStart = null;
   pointerPos = null;
   tempEraserActive = false;
+  activePointerId = null;
 }
 
 function setPenTool(tool) {
@@ -1179,8 +1573,12 @@ function setPenTool(tool) {
   penToolbar.querySelectorAll('[data-pen]').forEach((b) => {
     b.classList.toggle('active', b.dataset.pen === tool);
   });
-  if (penTool !== 'select') selectedIds.clear();
-  canvas.classList.toggle('select-mode', penTool === 'select');
+  if (tool === 'pen' || tool === 'eraser') {
+    selectedIds.clear();
+    lassoPath = [];
+    marquee = null;
+  }
+  canvas.classList.toggle('select-mode', isSelectionTool());
   renderCanvas();
 }
 
@@ -1188,7 +1586,7 @@ penToolbar.querySelectorAll('[data-pen]').forEach((btn) => {
   btn.addEventListener('click', () => setPenTool(btn.dataset.pen));
 });
 
-/* ==================== 颜色与粗细 ==================== */
+/* ==================== 颜色、粗细 ==================== */
 const colorPicker = document.getElementById('color-picker');
 document.querySelectorAll('.swatch').forEach((sw) => {
   sw.addEventListener('click', () => {
@@ -1221,9 +1619,20 @@ eraserWidthInput.addEventListener('input', (e) => {
 
 document.getElementById('undo-btn').addEventListener('click', undo);
 document.getElementById('clear-btn').addEventListener('click', clearAll);
+document.getElementById('delete-selected-btn').addEventListener('click', deleteSelected);
 document.getElementById('exit-pen').addEventListener('click', () => switchMode('normal'));
 
-/* ==================== 积分、名单、历史 ==================== */
+window.addEventListener('keydown', (e) => {
+  if (currentMode !== 'pen') return;
+  if (e.key === 'Delete' || e.key === 'Backspace') {
+    if (selectedIds.size) {
+      e.preventDefault();
+      deleteSelected();
+    }
+  }
+});
+
+/* ==================== 积分与名单 ==================== */
 async function loadStudents() {
   students = await window.orbAPI.loadStudents();
   if (!Array.isArray(students)) students = [];
@@ -1280,11 +1689,13 @@ function openScoreModal(id, name) {
   document.getElementById('custom-delta').value = '';
   scoreModal.classList.remove('hidden');
   setIgnoreMouse(false);
+  updateInteractiveShape();
 }
 
 function closeScoreModal() {
   scoreModal.classList.add('hidden');
   modalTargetId = null;
+  updateInteractiveShape();
   if (currentMode !== 'pen') setIgnoreMouse(!isPointInteractive(lastMouseX, lastMouseY));
 }
 
@@ -1302,7 +1713,6 @@ async function applyScore(delta) {
       }
     }
   } catch (err) { console.error(err); }
-
   closeScoreModal();
   renderStudentList(document.getElementById('search-input').value);
   refreshLeaderboardIfVisible();
@@ -1319,14 +1729,15 @@ document.getElementById('close-modal').addEventListener('click', closeScoreModal
 document.getElementById('search-input').addEventListener('input', (e) => renderStudentList(e.target.value));
 document.getElementById('close-score').addEventListener('click', () => switchMode('normal'));
 
-// 名单管理
 document.getElementById('manage-roster-btn').addEventListener('click', () => {
   document.getElementById('bulk-text').value = students.map(s => `${s.id},${s.name}`).join('\n');
   manageModal.classList.remove('hidden');
   setIgnoreMouse(false);
+  updateInteractiveShape();
 });
 document.getElementById('close-manage').addEventListener('click', () => {
   manageModal.classList.add('hidden');
+  updateInteractiveShape();
   if (currentMode !== 'pen') setIgnoreMouse(!isPointInteractive(lastMouseX, lastMouseY));
 });
 document.getElementById('apply-bulk').addEventListener('click', () => {
@@ -1350,6 +1761,7 @@ document.getElementById('apply-bulk').addEventListener('click', () => {
       renderStudentList();
       refreshLeaderboardIfVisible();
       manageModal.classList.add('hidden');
+      updateInteractiveShape();
     });
   }
 });
@@ -1377,6 +1789,7 @@ document.getElementById('import-json-file').addEventListener('change', e => {
           renderStudentList();
           refreshLeaderboardIfVisible();
           manageModal.classList.add('hidden');
+          updateInteractiveShape();
         });
       }
     } catch {}
@@ -1384,15 +1797,15 @@ document.getElementById('import-json-file').addEventListener('change', e => {
   reader.readAsText(file, 'utf-8');
 });
 
-// 历史记录
 document.getElementById('history-btn').addEventListener('click', async () => {
   historyModal.classList.remove('hidden');
   setIgnoreMouse(false);
+  updateInteractiveShape();
   await renderHistoryList();
 });
-
 document.getElementById('close-history').addEventListener('click', () => {
   historyModal.classList.add('hidden');
+  updateInteractiveShape();
   if (currentMode !== 'pen') setIgnoreMouse(!isPointInteractive(lastMouseX, lastMouseY));
 });
 
@@ -1419,13 +1832,16 @@ async function renderHistoryList() {
 document.getElementById('clear-history-btn').addEventListener('click', () => {
   confirmClearModal.classList.remove('hidden');
   setIgnoreMouse(false);
+  updateInteractiveShape();
 });
 document.getElementById('cancel-clear-history').addEventListener('click', () => {
   confirmClearModal.classList.add('hidden');
+  updateInteractiveShape();
 });
 document.getElementById('ok-clear-history').addEventListener('click', async () => {
   await window.orbAPI.clearHistory();
   confirmClearModal.classList.add('hidden');
+  updateInteractiveShape();
   await renderHistoryList();
 });
 
@@ -1443,7 +1859,6 @@ function renderLeaderboardContent() {
   const sorted = sortedByScore();
   const list = lbMode === 'all' ? sorted : sorted.slice(0, 3);
   lbTitle.textContent = lbMode === 'all' ? '全班积分排行榜' : '积分前三名';
-
   lbList.innerHTML = list.map((s, idx) => {
     const rank = idx + 1;
     const rankClass = rank === 1 ? 'top1' : (rank === 2 ? 'top2' : (rank === 3 ? 'top3' : ''));
@@ -1461,11 +1876,13 @@ function showLeaderboard(mode) {
   leaderboardWidget.classList.toggle('all-mode', mode === 'all');
   renderLeaderboardContent();
   leaderboardWidget.classList.remove('hidden');
+  updateInteractiveShape();
 }
 
 function hideLeaderboard() {
   lbMode = null;
   leaderboardWidget.classList.add('hidden');
+  updateInteractiveShape();
 }
 
 function refreshLeaderboardIfVisible() {
@@ -1481,26 +1898,21 @@ function checkNoonLeaderboardWindow() {
       if (lbHideTimer) { clearTimeout(lbHideTimer); lbHideTimer = null; }
       showLeaderboard('all');
     }
-  } else {
-    if (lbMode === 'all') {
-      hideLeaderboard();
-    }
+  } else if (lbMode === 'all') {
+    hideLeaderboard();
   }
 }
 
 function scheduleRandomTop3() {
   if (lbRandomTimer) clearTimeout(lbRandomTimer);
-  const wait = 45000 + Math.random() * 90000; // 45~135 秒随机出现一次
+  const wait = 45000 + Math.random() * 90000;
   lbRandomTimer = setTimeout(() => {
     const now = new Date();
     const mins = now.getHours() * 60 + now.getMinutes();
     const isNoon = mins >= (11 * 60 + 30) && mins < (12 * 60);
-    if (isNoon) {
-      scheduleRandomTop3();
-      return;
-    }
+    if (isNoon) { scheduleRandomTop3(); return; }
     showLeaderboard('top3');
-    const duration = 3000 + Math.random() * 4000; // 3~7 秒
+    const duration = 3000 + Math.random() * 4000;
     lbHideTimer = setTimeout(() => {
       if (lbMode === 'top3') hideLeaderboard();
       scheduleRandomTop3();
@@ -1532,3 +1944,4 @@ window.orbAPI.onDailySettled(async () => {
 });
 
 loadStudents();
+updateInteractiveShape();
