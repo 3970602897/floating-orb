@@ -44,6 +44,14 @@ let students = [];
 let dragState = null;
 let isMenuOpen = false;
 let modalTargetId = null;
+let modalTargetKind = 'student';
+let scoreMode = localStorage.getItem('orb-score-mode') || 'individual';
+let groups = JSON.parse(localStorage.getItem('orb-score-groups') || 'null') || [
+  {id:'g1',name:'第一组',members:[],todayScore:0,totalScore:0},{id:'g2',name:'第二组',members:[],todayScore:0,totalScore:0},
+  {id:'g3',name:'第三组',members:[],todayScore:0,totalScore:0},{id:'g4',name:'第四组',members:[],todayScore:0,totalScore:0}
+];
+// 兼容旧数据：确保每组都有 members 数组
+groups = groups.map(g => ({ ...g, members: Array.isArray(g.members) ? g.members : [] }));
 let draggingOrbShape = false;
 
 let isIgnoring = true;
@@ -78,6 +86,7 @@ let lassoDrawing = false;
 let lbMode = null;
 let lbHideTimer = null;
 let lbRandomTimer = null;
+let lbNoonShownToday = false; // 午间全榜当天是否已弹过（只弹一次）
 
 const orb = document.getElementById('orb');
 const radialMenu = document.getElementById('radial-menu');
@@ -369,8 +378,8 @@ function transformPoint(s, p, info) {
   const dx = p.x - info.cx;
   const dy = p.y - info.cy;
   const cos = Math.cos(s.rot), sin = Math.sin(s.rot);
-  const rx = (dx * cos - dy * sin) * s.scale;
-  const ry = (dx * sin + dy * cos) * s.scale;
+  const rx = (dx * cos - dy * sin) * s.scale * (s.scaleX || 1);
+  const ry = (dx * sin + dy * cos) * s.scale * (s.scaleY || 1);
   return { x: info.cx + rx + s.tx, y: info.cy + ry + s.ty };
 }
 
@@ -428,22 +437,49 @@ function pointInPolygon(x, y, poly) {
   return inside;
 }
 
-function selectStrokesInLasso(poly) {
-  selectedIds.clear();
-  if (!poly || poly.length < 3) return;
-  for (const s of strokes) {
-    const info = getStrokeLocalInfo(s);
-    let hit = false;
-    for (const p of s.points) {
-      const tp = transformPoint(s, p, info);
-      if (pointInPolygon(tp.x, tp.y, poly)) { hit = true; break; }
+function smoothClosedLasso(points) {
+  if (!points || points.length < 4) return points || [];
+  let result=points.map(p=>({x:p.x,y:p.y}));
+  for(let pass=0;pass<2;pass++){
+    const next=[];
+    for(let i=0;i<result.length;i++){
+      const a=result[i],b=result[(i+1)%result.length];
+      next.push({x:a.x*.75+b.x*.25,y:a.y*.75+b.y*.25},{x:a.x*.25+b.x*.75,y:a.y*.25+b.y*.75});
     }
-    if (!hit) {
-      const c = transformPoint(s, { x: info.cx, y: info.cy }, info);
-      if (pointInPolygon(c.x, c.y, poly)) hit = true;
-    }
-    if (hit) selectedIds.add(s.id);
+    result=next;
   }
+  return result;
+}
+function selectStrokesInLasso(poly) {
+  selectedIds.clear(); if(!poly||poly.length<3)return;
+  saveHistory();
+  const polygon=smoothClosedLasso(poly), replacements=[];
+  for(const stroke of strokes){
+    if(!stroke.points||stroke.points.length<2){replacements.push(stroke);continue;}
+    const info=getStrokeLocalInfo(stroke),chunks=[];let current=null;
+    const add=(pt,inside)=>{
+      if(!current||current.inside!==inside){current={inside,points:[]};chunks.push(current);}
+      const last=current.points[current.points.length-1];
+      if(!last||Math.hypot(pt.x-last.x,pt.y-last.y)>.5)current.points.push(pt);
+    };
+    for(let i=0;i<stroke.points.length-1;i++){
+      const a=transformPoint(stroke,stroke.points[i],info),b=transformPoint(stroke,stroke.points[i+1],info);
+      const steps=Math.max(1,Math.ceil(Math.hypot(b.x-a.x,b.y-a.y)/4));
+      for(let j=0;j<=steps;j++){
+        if(i&&j===0)continue;
+        const t=j/steps,pt={x:a.x+(b.x-a.x)*t,y:a.y+(b.y-a.y)*t};
+        add(pt,pointInPolygon(pt.x,pt.y,polygon));
+      }
+    }
+    const valid=chunks.filter(c=>c.points.length>1);
+    if(!valid.some(c=>c.inside)){replacements.push(stroke);continue;}
+    for(const chunk of valid){
+      const clone=JSON.parse(JSON.stringify(stroke));clone.id=Date.now()+Math.random();
+      clone.points=chunk.points;clone.tx=0;clone.ty=0;clone.scale=1;clone.scaleX=1;clone.scaleY=1;clone.rot=0;clone._worldPoints=true;
+      replacements.push(clone);if(chunk.inside)selectedIds.add(clone.id);
+    }
+  }
+  strokes=replacements;
 }
 
 function drawEraserPreview() {
@@ -476,17 +512,17 @@ function renderCanvas() {
     if (s.type === 'eraser') {
       ctx.globalCompositeOperation = 'destination-out';
       ctx.strokeStyle = 'rgba(0,0,0,1)';
-      ctx.lineWidth = s.width * s.scale;
+      ctx.lineWidth = s.width * s.scale * Math.sqrt((s.scaleX || 1) * (s.scaleY || 1));
     } else {
       ctx.globalCompositeOperation = 'source-over';
       ctx.strokeStyle = s.color;
-      ctx.lineWidth = s.width * s.scale;
+      ctx.lineWidth = s.width * s.scale * Math.sqrt((s.scaleX || 1) * (s.scaleY || 1));
     }
 
     if (s.points.length === 1) {
       const p = transformPoint(s, s.points[0], info);
       ctx.beginPath();
-      ctx.arc(p.x, p.y, (s.width * s.scale) / 2, 0, Math.PI * 2);
+      ctx.arc(p.x, p.y, (s.width * s.scale * Math.sqrt((s.scaleX || 1) * (s.scaleY || 1))) / 2, 0, Math.PI * 2);
       ctx.fillStyle = s.type === 'eraser' ? 'rgba(0,0,0,1)' : s.color;
       ctx.fill();
     } else {
@@ -505,11 +541,12 @@ function renderCanvas() {
   if (lassoPath.length > 1) {
     ctx.save();
     ctx.beginPath();
-    lassoPath.forEach((p, i) => {
-      if (i === 0) ctx.moveTo(p.x, p.y);
-      else ctx.lineTo(p.x, p.y);
-    });
-    if (!lassoDrawing && lassoPath.length > 2) ctx.closePath();
+    const previewPath=lassoDrawing?lassoPath:smoothClosedLasso(lassoPath);
+    if(previewPath.length){
+      ctx.moveTo(previewPath[0].x,previewPath[0].y);
+      for(let i=1;i<previewPath.length;i++){const a=previewPath[i-1],b=previewPath[i];ctx.quadraticCurveTo(a.x,a.y,(a.x+b.x)/2,(a.y+b.y)/2);}
+      if(!lassoDrawing&&previewPath.length>2){const a=previewPath[previewPath.length-1],b=previewPath[0];ctx.quadraticCurveTo(a.x,a.y,(a.x+b.x)/2,(a.y+b.y)/2);ctx.closePath();}
+    }
     ctx.strokeStyle = '#8b5cf6';
     ctx.lineWidth = 2.5;
     ctx.setLineDash([6, 4]);
@@ -548,12 +585,8 @@ function renderCanvas() {
       { x: sb.maxX, y: sb.maxY }, { x: sb.minX, y: sb.maxY }
     ];
     ctx.fillStyle = '#fbbf24';
-    handles.forEach(h => {
-      ctx.beginPath();
-      ctx.arc(h.x, h.y, 6, 0, Math.PI * 2);
-      ctx.fill();
-    });
-    const rotHandle = { x: sb.cx, y: sb.minY - 28 };
+    handles.forEach(h=>ctx.fillRect(h.x-5,h.y-5,10,10));
+    const rotHandle = { x: sb.cx, y: sb.minY - 44 };
     ctx.beginPath();
     ctx.moveTo(sb.cx, sb.minY);
     ctx.lineTo(rotHandle.x, rotHandle.y);
@@ -580,7 +613,7 @@ function startTemporaryEraser(x, y) {
     color: '#000',
     width: eraserWidth,
     points: [{ x, y }],
-    tx: 0, ty: 0, scale: 1, rot: 0
+    tx: 0, ty: 0, scale: 1, scaleX:1, scaleY:1, rot: 0
   };
   strokes.push(activeStroke);
   renderCanvas();
@@ -590,7 +623,7 @@ function beginTransformIfNeeded(x, y) {
   const sb = getSelectionBounds();
   if (!sb) return false;
 
-  const rotH = { x: sb.cx, y: sb.minY - 28 };
+  const rotH = { x: sb.cx, y: sb.minY - 44 };
   if (Math.hypot(x - rotH.x, y - rotH.y) < 18) {
     saveHistory();
     transformMode = 'rotate';
@@ -602,14 +635,16 @@ function beginTransformIfNeeded(x, y) {
     return true;
   }
 
-  const corners = [
-    { x: sb.minX, y: sb.minY }, { x: sb.maxX, y: sb.minY },
-    { x: sb.maxX, y: sb.maxY }, { x: sb.minX, y: sb.maxY }
+  const handles = [
+    {x:sb.minX,y:sb.minY,mode:'scale'}, {x:sb.maxX,y:sb.minY,mode:'scale'},
+    {x:sb.maxX,y:sb.maxY,mode:'scale'}, {x:sb.minX,y:sb.maxY,mode:'scale'},
+    {x:sb.cx,y:sb.minY,mode:'stretchY'}, {x:sb.maxX,y:sb.cy,mode:'stretchX'},
+    {x:sb.cx,y:sb.maxY,mode:'stretchY'}, {x:sb.minX,y:sb.cy,mode:'stretchX'}
   ];
-  for (const c of corners) {
-    if (Math.hypot(x - c.x, y - c.y) < 18) {
+  for (const handle of handles) {
+    if (Math.hypot(x-handle.x,y-handle.y)<18) {
       saveHistory();
-      transformMode = 'scale';
+      transformMode = handle.mode;
       transformStart = {
         mouseX: x, mouseY: y,
         gcx: sb.gcx, gcy: sb.gcy,
@@ -658,7 +693,7 @@ function handleCanvasDown(x, y) {
     color: penTool === 'eraser' ? '#000' : penColor,
     width: penTool === 'eraser' ? eraserWidth : penWidth,
     points: [{ x, y }],
-    tx: 0, ty: 0, scale: 1, rot: 0
+    tx: 0, ty: 0, scale: 1, scaleX:1, scaleY:1, rot: 0
   };
   strokes.push(activeStroke);
   renderCanvas();
@@ -740,6 +775,22 @@ canvas.addEventListener('pointermove', (e) => {
         s.scale = orig.scale * ratio;
         s.tx = newCx - info.cx;
         s.ty = newCy - info.cy;
+      });
+    } else if (transformMode === 'stretchX' || transformMode === 'stretchY') {
+      const axis = transformMode === 'stretchX' ? 'x' : 'y';
+      const startCoord = axis === 'x' ? transformStart.mouseX : transformStart.mouseY;
+      const nowCoord = axis === 'x' ? x : y;
+      const centerCoord = axis === 'x' ? transformStart.gcx : transformStart.gcy;
+      const ratio = Math.max(0.15, Math.abs(nowCoord-centerCoord) / Math.max(10,Math.abs(startCoord-centerCoord)));
+      strokes.forEach((st,i)=>{
+        if(!selectedIds.has(st.id))return;
+        const orig=transformStart.origStrokes[i], info=getStrokeLocalInfo(orig);
+        const oldCx=info.cx+orig.tx, oldCy=info.cy+orig.ty;
+        st.scale=orig.scale;
+        st.scaleX=(orig.scaleX||1)*(axis==='x'?ratio:1);
+        st.scaleY=(orig.scaleY||1)*(axis==='y'?ratio:1);
+        st.tx=axis==='x' ? transformStart.gcx+(oldCx-transformStart.gcx)*ratio-info.cx : orig.tx;
+        st.ty=axis==='y' ? transformStart.gcy+(oldCy-transformStart.gcy)*ratio-info.cy : orig.ty;
       });
     } else if (transformMode === 'rotate') {
       const origAngle = Math.atan2(transformStart.mouseY - transformStart.gcy, transformStart.mouseX - transformStart.gcx);
@@ -976,38 +1027,17 @@ window.addEventListener('pointerdown', (e) => {
 
 /* ==================== 白板流程 ==================== */
 async function startWhiteboardFlow(forceChoose = false) {
-  hideAllPanels();
-  currentMode = 'normal';
-
-  let wbPath = await window.orbAPI.getWhiteboardApp();
-  if (forceChoose || !wbPath) {
-    wbPath = await window.orbAPI.chooseWhiteboardApp();
-    if (!wbPath) return;
-  }
-
-  wbCancelled = false;
-  whiteboardToast.classList.remove('hidden');
-  updateInteractiveShape();
-  setIgnoreMouse(false);
-
-  const launchRes = await window.orbAPI.launchWhiteboardApp();
-  if (launchRes && launchRes.needChoose) {
-    const picked = await window.orbAPI.chooseWhiteboardApp();
-    if (!picked) { stopWhiteboardFlow(); return; }
-    const retry = await window.orbAPI.launchWhiteboardApp();
-    if (!retry.ok) { stopWhiteboardFlow(); alert('启动白板程序失败：' + (retry.error || '未知错误')); return; }
-  } else if (launchRes && !launchRes.ok) {
-    stopWhiteboardFlow();
-    alert('启动白板程序失败：' + (launchRes.error || '未知错误'));
-    return;
-  }
-
-  if (wbTimer) clearTimeout(wbTimer);
-  wbTimer = setTimeout(async () => {
-    if (wbCancelled) return;
-    try { await window.orbAPI.autoClickWhiteboardEnter(); } catch {}
-    stopWhiteboardFlow(false);
-  }, 3000);
+  hideAllPanels();currentMode='normal';
+  let wbPath=await window.orbAPI.getWhiteboardApp();
+  if(forceChoose||!wbPath){wbPath=await window.orbAPI.chooseWhiteboardApp();if(!wbPath)return;}
+  const launchRes=await window.orbAPI.launchWhiteboardApp();
+  if(launchRes?.needChoose){
+    const picked=await window.orbAPI.chooseWhiteboardApp();if(!picked)return;
+    const retry=await window.orbAPI.launchWhiteboardApp();
+    if(!retry.ok){alert('启动白板程序失败：'+(retry.error||'未知错误'));return;}
+  }else if(launchRes&&!launchRes.ok){alert('启动白板程序失败：'+(launchRes.error||'未知错误'));return;}
+  whiteboardToast.querySelector('.wb-toast-text').textContent='请勾选“我同意条款”并点击“体验白板”';
+  whiteboardToast.classList.remove('hidden');updateInteractiveShape();setIgnoreMouse(false);
 }
 
 function stopWhiteboardFlow(restorePassThrough = true) {
@@ -1051,6 +1081,7 @@ async function refreshDocCameraStatus() {
 
 async function enumerateVideoDevices() {
   try {
+    if(!navigator.mediaDevices?.enumerateDevices)return [];
     const devices = await navigator.mediaDevices.enumerateDevices();
     return devices.filter(d => d.kind === 'videoinput');
   } catch { return []; }
@@ -1070,6 +1101,7 @@ function populateCameraSelect(devices, currentId) {
 
 async function openFrontCamera(preferredId = '') {
   try {
+    if(!navigator.mediaDevices?.getUserMedia)throw new Error('当前环境不支持摄像头访问，请检查应用权限');
     stopCameraStream();
     const targetId = preferredId || selectedCameraId;
     let stream = null;
@@ -1094,6 +1126,7 @@ async function openFrontCamera(preferredId = '') {
     cameraStream = stream;
     cameraVideo.srcObject = stream;
     cameraPreview.classList.remove('hidden');
+    await cameraVideo.play().catch(()=>{});
     setIgnoreMouse(false);
     clearCameraOverlay();
     const devices = await enumerateVideoDevices();
@@ -1148,39 +1181,44 @@ cameraMirror.addEventListener('change', () => {
 });
 
 const btnDocCamera = document.getElementById('btn-doc-camera');
-let docLongPressTimer = null, docLongPressed = false;
+let docLongPressTimer = null, docLongPressed = false, docSuppressClick = false;
 btnDocCamera.addEventListener('pointerdown', (e) => {
   if (e.pointerType === 'mouse' && e.button !== 0) return;
   docLongPressed = false;
   clearTimeout(docLongPressTimer);
   docLongPressTimer = setTimeout(async () => {
-    docLongPressed = true;
-    const exePath = await window.orbAPI.chooseDocumentCamera();
-    if (exePath) {
-      cameraChoice.classList.add('hidden');
-      await window.orbAPI.launchDocumentCamera();
-      updateInteractiveShape();
-    }
+    docLongPressed = true;docSuppressClick = true;
+    try {
+      const exePath = await window.orbAPI.chooseDocumentCamera();
+      if (exePath) {
+        const launched = await window.orbAPI.launchDocumentCamera();
+        if (!launched?.ok) alert('启动展台程序失败：' + (launched?.error || '未知错误'));
+        else { cameraChoice.classList.add('hidden'); updateInteractiveShape(); }
+      }
+    } catch (err) { alert('选择或启动视频展台失败：' + (err?.message || err)); }
   }, 650);
 });
 btnDocCamera.addEventListener('pointerup', async () => {
   clearTimeout(docLongPressTimer);
-  if (docLongPressed) return;
-  const res = await window.orbAPI.launchDocumentCamera();
-  if (res.needChoose) {
+  if(docLongPressed||docSuppressClick){docLongPressed=false;docSuppressClick=false;return;}
+  try{
+  const res=await window.orbAPI.launchDocumentCamera();
+  if(res?.needChoose){
     const exePath = await window.orbAPI.chooseDocumentCamera();
     if (exePath) {
-      cameraChoice.classList.add('hidden');
-      await window.orbAPI.launchDocumentCamera();
-      updateInteractiveShape();
+      const launched = await window.orbAPI.launchDocumentCamera();
+      if (!launched?.ok) alert('启动展台程序失败：' + (launched?.error || '未知错误'));
+      else { cameraChoice.classList.add('hidden'); updateInteractiveShape(); }
     }
   } else {
     cameraChoice.classList.add('hidden');
     updateInteractiveShape();
-    if (!res.ok) alert('启动展台程序失败：' + (res.error || '未知错误'));
+    if(!res?.ok)alert('启动展台程序失败：'+(res?.error||'未知错误'));
   }
+  }catch(err){alert('打开视频展台失败：'+(err?.message||err));}
 });
-btnDocCamera.addEventListener('pointerleave', () => clearTimeout(docLongPressTimer));
+btnDocCamera.addEventListener('pointercancel',()=>{clearTimeout(docLongPressTimer);docLongPressed=false;});
+btnDocCamera.addEventListener('pointerleave',()=>clearTimeout(docLongPressTimer));
 
 /* ==================== AI 选人 ==================== */
 function syncOverlaySize() {
@@ -1645,12 +1683,50 @@ async function loadStudents() {
     await window.orbAPI.saveStudents(students);
   }
   renderStudentList();
+  syncScoreModeButton();
   refreshLeaderboardIfVisible();
+}
+
+function syncScoreModeButton() {
+  const btn=document.getElementById('score-mode-toggle');
+  if(btn) btn.textContent=scoreMode==='individual'?'个人制':'小组制';
+  const rosterBtn=document.getElementById('manage-roster-btn');
+  if(rosterBtn){rosterBtn.textContent=scoreMode==='individual'?'名单':'小组名单';rosterBtn.title=scoreMode==='individual'?'管理学生名单':'管理小组名单';}
 }
 
 function renderStudentList(keyword = '') {
   const listEl = document.getElementById('student-list');
   const kw = keyword.trim().toLowerCase();
+  if(scoreMode==='group'){
+    const filtered = groups.filter(g => {
+      if (!kw) return true;
+      if (g.name.toLowerCase().includes(kw)) return true;
+      const mems = Array.isArray(g.members) ? g.members : [];
+      return mems.some(m =>
+        String(m.name || '').toLowerCase().includes(kw) ||
+        String(m.id || '').toLowerCase().includes(kw)
+      );
+    });
+    listEl.innerHTML = filtered.map(g => {
+      const mems = Array.isArray(g.members) ? g.members : [];
+      const memberText = mems.length
+        ? mems.map(m => m.name || m.id).join('、')
+        : '（暂无成员）';
+      return `
+      <div class="student-row" data-group-id="${g.id}" data-name="${g.name}">
+        <div class="avatar group-avatar">组</div>
+        <div class="stu-info">
+          <div class="stu-name">${g.name}</div>
+          <div class="stu-id group-members">${memberText}</div>
+        </div>
+        <div class="stu-score">本周 ${formatScore(g.todayScore)}<br>累计 ${formatScore(g.totalScore)}</div>
+      </div>`;
+    }).join('');
+    listEl.querySelectorAll('.student-row').forEach(row =>
+      row.addEventListener('click', () => openGroupScoreModal(row.dataset.groupId, row.dataset.name))
+    );
+    return;
+  }
   const filtered = students.filter(
     (s) => String(s.id).toLowerCase().includes(kw) || String(s.name).toLowerCase().includes(kw)
   );
@@ -1678,6 +1754,7 @@ function renderStudentList(keyword = '') {
 }
 
 function openScoreModal(id, name) {
+  modalTargetKind='student';
   modalTargetId = id;
   document.getElementById('modal-student-name').textContent = name;
   document.getElementById('modal-student-id').textContent = `学号：${id}`;
@@ -1692,9 +1769,21 @@ function openScoreModal(id, name) {
   updateInteractiveShape();
 }
 
+function openGroupScoreModal(id,name){
+  modalTargetKind='group';modalTargetId=id;
+  document.getElementById('modal-student-name').textContent=name;
+  const g0=groups.find(x=>x.id===id);
+  const mems=Array.isArray(g0?.members)?g0.members:[];
+  document.getElementById('modal-student-id').textContent=mems.length?('成员：'+mems.map(m=>m.name||m.id).join('、')):'小组积分（暂无成员）';
+  const g=groups.find(x=>x.id===id);
+  document.getElementById('modal-student-score').textContent=`当前：本周 ${formatScore(g?.todayScore)} / 累计 ${formatScore(g?.totalScore)}`;
+  document.getElementById('custom-delta').value='';
+  scoreModal.classList.remove('hidden');setIgnoreMouse(false);updateInteractiveShape();
+}
+
 function closeScoreModal() {
   scoreModal.classList.add('hidden');
-  modalTargetId = null;
+  modalTargetId = null; modalTargetKind='student';
   updateInteractiveShape();
   if (currentMode !== 'pen') setIgnoreMouse(!isPointInteractive(lastMouseX, lastMouseY));
 }
@@ -1702,20 +1791,48 @@ function closeScoreModal() {
 async function applyScore(delta) {
   const d = Number(delta);
   if (!modalTargetId || !Number.isFinite(d) || d === 0) return;
-  try {
-    const updated = await window.orbAPI.addScore({ id: modalTargetId, delta: d });
-    if (Array.isArray(updated) && updated.length) students = updated;
-    else {
-      const s = students.find(x => String(x.id) === String(modalTargetId));
-      if (s) {
-        s.todayScore = Number(s.todayScore || 0) + d;
-        s.totalScore = Number(s.totalScore || 0) + d;
-      }
-    }
-  } catch (err) { console.error(err); }
+  if(modalTargetKind==='group'){
+    const g=groups.find(x=>String(x.id)===String(modalTargetId));
+    if(g){g.todayScore=Number(g.todayScore||0)+d;g.totalScore=Number(g.totalScore||0)+d;}
+    localStorage.setItem('orb-score-groups',JSON.stringify(groups));
+  }else{
+    try {
+      const updated=await window.orbAPI.addScore({id:modalTargetId,delta:d});
+      if(Array.isArray(updated)&&updated.length)students=updated;
+      else {const stu=students.find(x=>String(x.id)===String(modalTargetId));if(stu){stu.todayScore=Number(stu.todayScore||0)+d;stu.totalScore=Number(stu.totalScore||0)+d;}}
+    }catch(err){console.error(err);}
+  }
+  const changedId = modalTargetId;
+  const changedKind = modalTargetKind;
   closeScoreModal();
   renderStudentList(document.getElementById('search-input').value);
+  animateScoreChange(changedId, changedKind, d);
   refreshLeaderboardIfVisible();
+}
+
+function animateScoreChange(id, kind, delta) {
+  const selector = kind === 'group'
+    ? `.student-row[data-group-id="${CSS.escape(String(id))}"]`
+    : `.student-row[data-id="${CSS.escape(String(id))}"]`;
+  const row = document.querySelector(`#student-list ${selector}`);
+  if (!row) return;
+
+  row.querySelector('.score-change-fx')?.remove();
+  row.classList.remove('score-added-flash', 'score-deducted-flash');
+  void row.offsetWidth;
+
+  const positive = delta > 0;
+  row.classList.add(positive ? 'score-added-flash' : 'score-deducted-flash');
+  const fx = document.createElement('span');
+  fx.className = `score-change-fx ${positive ? 'score-change-positive' : 'score-change-negative'}`;
+  fx.setAttribute('aria-live', 'polite');
+  fx.textContent = `${positive ? '+' : '−'}${Math.abs(delta)} 分`;
+  row.appendChild(fx);
+
+  window.setTimeout(() => {
+    row.classList.remove('score-added-flash', 'score-deducted-flash');
+    fx.remove();
+  }, 1150);
 }
 
 scoreModal.querySelectorAll('.quick-btns button').forEach((btn) => {
@@ -1727,14 +1844,42 @@ document.getElementById('confirm-custom').addEventListener('click', () => {
 });
 document.getElementById('close-modal').addEventListener('click', closeScoreModal);
 document.getElementById('search-input').addEventListener('input', (e) => renderStudentList(e.target.value));
+document.getElementById('score-mode-toggle').addEventListener('click',async()=>{
+  const next=scoreMode==='individual'?'group':'individual';
+  const name=next==='group'?'小组积分制':'个人积分制';
+  if(!confirm(`切换为${name}将清空所有个人和小组的本周及累计积分，且无法恢复。是否继续？`))return;
+  students=students.map(x=>({...x,todayScore:0,totalScore:0}));
+  groups=groups.map(x=>({...x,todayScore:0,totalScore:0}));
+  await window.orbAPI.saveStudents(students);
+  localStorage.setItem('orb-score-groups',JSON.stringify(groups));
+  scoreMode=next;localStorage.setItem('orb-score-mode',scoreMode);
+  syncScoreModeButton();renderStudentList(document.getElementById('search-input').value);refreshLeaderboardIfVisible();
+});
 document.getElementById('close-score').addEventListener('click', () => switchMode('normal'));
 
 document.getElementById('manage-roster-btn').addEventListener('click', () => {
-  document.getElementById('bulk-text').value = students.map(s => `${s.id},${s.name}`).join('\n');
+  const groupMode = scoreMode === 'group';
+  document.getElementById('manage-modal-title').textContent = groupMode ? '小组名单管理' : '学生名单管理';
+  document.getElementById('manage-modal-sub').textContent = groupMode
+    ? '每行一组：组名:成员1,成员2,成员3（写姓名或学号，自动匹配个人制名单；也可只写组名）'
+    : '每行一个：学号,姓名';
+  document.getElementById('bulk-text').placeholder = groupMode
+    ? '第一组:张三,李四,王五\n第二组:赵六,钱七\n第三组'
+    : '20250101,王小明\n20250102,李小红';
+  document.getElementById('bulk-text').value = groupMode
+    ? groups.map(g => {
+        const mems = Array.isArray(g.members) ? g.members : [];
+        const names = mems.map(m => m.name || m.id).join(',');
+        return names ? `${g.name}:${names}` : g.name;
+      }).join('\n')
+    : students.map(s => `${s.id},${s.name}`).join('\n');
+  document.getElementById('apply-bulk').textContent = groupMode ? '保存小组名单' : '应用批量名单';
+  document.getElementById('export-json').textContent = groupMode ? '导出小组JSON' : '导出JSON';
   manageModal.classList.remove('hidden');
   setIgnoreMouse(false);
   updateInteractiveShape();
 });
+
 document.getElementById('close-manage').addEventListener('click', () => {
   manageModal.classList.add('hidden');
   updateInteractiveShape();
@@ -1742,6 +1887,76 @@ document.getElementById('close-manage').addEventListener('click', () => {
 });
 document.getElementById('apply-bulk').addEventListener('click', () => {
   const lines = document.getElementById('bulk-text').value.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+  if (scoreMode === 'group') {
+    if (!lines.length) { alert('至少保留一个小组。'); return; }
+    const usedIds = new Set();
+    const nameToStudent = new Map();
+    const idToStudent = new Map();
+    for (const s of students) {
+      if (s.name) nameToStudent.set(String(s.name).trim().toLowerCase(), s);
+      if (s.id) idToStudent.set(String(s.id).trim().toLowerCase(), s);
+    }
+    const resolveMember = (token) => {
+      const t = String(token || '').trim();
+      if (!t) return null;
+      const byId = idToStudent.get(t.toLowerCase());
+      if (byId) return { id: String(byId.id), name: String(byId.name || t) };
+      const byName = nameToStudent.get(t.toLowerCase());
+      if (byName) return { id: String(byName.id), name: String(byName.name || t) };
+      return { id: '', name: t };
+    };
+    const nextGroups = lines.map((line, index) => {
+      let groupName = line;
+      let memberPart = '';
+      const colonIdx = Math.max(line.indexOf(':'), line.indexOf('：'));
+      if (colonIdx >= 0) {
+        groupName = line.slice(0, colonIdx).trim();
+        memberPart = line.slice(colonIdx + 1).trim();
+      }
+      const commaParts = groupName.split(/[,，\t]/).map(x => x.trim()).filter(Boolean);
+      let explicitId = '';
+      let name = groupName;
+      if (commaParts.length > 1 && !memberPart) {
+        explicitId = commaParts[0];
+        name = commaParts.slice(1).join('，');
+      } else if (commaParts.length > 1 && memberPart) {
+        explicitId = commaParts[0];
+        name = commaParts.slice(1).join('，');
+      } else {
+        name = groupName;
+      }
+      if (!name) return null;
+      const prev = (explicitId && groups.find(g => String(g.id) === explicitId))
+        || groups.find(g => g.name === name)
+        || groups[index]
+        || null;
+      const id = explicitId || String(prev?.id || `group-${Date.now()}-${index}`);
+      if (usedIds.has(id)) return null;
+      usedIds.add(id);
+      const memberTokens = memberPart
+        ? memberPart.split(/[,，、;；\t]+/).map(x => x.trim()).filter(Boolean)
+        : [];
+      const members = memberTokens.map(resolveMember).filter(Boolean);
+      const finalMembers = members.length
+        ? members
+        : (Array.isArray(prev?.members) ? prev.members : []);
+      return {
+        id,
+        name,
+        members: finalMembers,
+        todayScore: Number(prev?.todayScore || 0),
+        totalScore: Number(prev?.totalScore || 0)
+      };
+    }).filter(Boolean);
+    if (!nextGroups.length) { alert('没有识别到有效的小组名称，请检查名单格式。'); return; }
+    groups = nextGroups;
+    localStorage.setItem('orb-score-groups', JSON.stringify(groups));
+    renderStudentList(document.getElementById('search-input').value);
+    refreshLeaderboardIfVisible();
+    manageModal.classList.add('hidden');
+    updateInteractiveShape();
+    return;
+  }
   const oldMap = new Map(students.map(s => [String(s.id), s]));
   const next = [];
   for (const line of lines) {
@@ -1749,27 +1964,21 @@ document.getElementById('apply-bulk').addEventListener('click', () => {
     if (parts.length < 2) continue;
     const [id, name] = parts;
     const prev = oldMap.get(id);
-    next.push({
-      id, name,
-      todayScore: prev ? Number(prev.todayScore || 0) : 0,
-      totalScore: prev ? Number(prev.totalScore || 0) : 0
-    });
+    next.push({ id, name, todayScore: prev ? Number(prev.todayScore || 0) : 0, totalScore: prev ? Number(prev.totalScore || 0) : 0 });
   }
   if (next.length) {
     students = next;
     window.orbAPI.saveStudents(students).then(() => {
-      renderStudentList();
-      refreshLeaderboardIfVisible();
-      manageModal.classList.add('hidden');
-      updateInteractiveShape();
+      renderStudentList(); refreshLeaderboardIfVisible(); manageModal.classList.add('hidden'); updateInteractiveShape();
     });
-  }
+  } else { alert('没有识别到有效的学生名单。'); }
 });
 document.getElementById('export-json').addEventListener('click', () => {
-  const blob = new Blob([JSON.stringify(students, null, 2)], { type: 'application/json' });
+  const groupMode = scoreMode === 'group';
+  const blob = new Blob([JSON.stringify(groupMode ? groups : students, null, 2)], { type: 'application/json' });
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
-  a.download = 'students.json';
+  a.download = groupMode ? 'groups.json' : 'students.json';
   a.click();
 });
 document.getElementById('import-json-btn').addEventListener('click', () => document.getElementById('import-json-file').click());
@@ -1777,20 +1986,18 @@ document.getElementById('import-json-file').addEventListener('change', e => {
   const file = e.target.files[0];
   if (!file) return;
   const reader = new FileReader();
-  reader.onload = () => {
+  reader.onload = async () => {
     try {
       const arr = JSON.parse(reader.result);
       if (Array.isArray(arr) && arr.length) {
-        students = arr.map(s => ({
-          id: String(s.id || ''), name: String(s.name || ''),
-          todayScore: Number(s.todayScore || 0), totalScore: Number(s.totalScore || 0)
-        }));
-        window.orbAPI.saveStudents(students).then(() => {
-          renderStudentList();
-          refreshLeaderboardIfVisible();
-          manageModal.classList.add('hidden');
-          updateInteractiveShape();
-        });
+        if (scoreMode === 'group') {
+          groups = arr.map((g, i) => ({ id: String(g.id || `group-import-${i}`), name: String(g.name || `第${i + 1}组`), members: Array.isArray(g.members) ? g.members.map(m => ({ id: String(m.id || ''), name: String(m.name || '') })) : [], todayScore: Number(g.todayScore || 0), totalScore: Number(g.totalScore || 0) }));
+          localStorage.setItem('orb-score-groups', JSON.stringify(groups));
+        } else {
+          students = arr.map(s => ({ id: String(s.id || ''), name: String(s.name || ''), todayScore: Number(s.todayScore || 0), totalScore: Number(s.totalScore || 0) }));
+          await window.orbAPI.saveStudents(students);
+        }
+        renderStudentList(); refreshLeaderboardIfVisible(); manageModal.classList.add('hidden'); updateInteractiveShape();
       }
     } catch {}
   };
@@ -1847,7 +2054,7 @@ document.getElementById('ok-clear-history').addEventListener('click', async () =
 
 /* ==================== 排行榜 ==================== */
 function sortedByScore() {
-  return [...students].sort((a, b) => {
+  return [...(scoreMode==='group'?groups:students)].sort((a, b) => {
     const diffTotal = Number(b.totalScore || 0) - Number(a.totalScore || 0);
     if (diffTotal !== 0) return diffTotal;
     return Number(b.todayScore || 0) - Number(a.todayScore || 0);
@@ -1858,7 +2065,7 @@ function renderLeaderboardContent() {
   if (!lbMode) return;
   const sorted = sortedByScore();
   const list = lbMode === 'all' ? sorted : sorted.slice(0, 3);
-  lbTitle.textContent = lbMode === 'all' ? '全班积分排行榜' : '积分前三名';
+  lbTitle.textContent = scoreMode === 'group' ? (lbMode === 'all' ? '小组积分排行榜' : '小组积分前三名') : (lbMode === 'all' ? '全班积分排行榜' : '积分前三名');
   lbList.innerHTML = list.map((s, idx) => {
     const rank = idx + 1;
     const rankClass = rank === 1 ? 'top1' : (rank === 2 ? 'top2' : (rank === 3 ? 'top3' : ''));
@@ -1894,18 +2101,30 @@ function checkNoonLeaderboardWindow() {
   const mins = now.getHours() * 60 + now.getMinutes();
   const isNoon = mins >= (11 * 60 + 30) && mins < (12 * 60);
   if (isNoon) {
-    if (lbMode !== 'all') {
+    // 进入午间窗口：只弹出一次全榜，同样停留 3~7 秒后自动消失（与前三名一致）
+    if (lbMode !== 'all' && !lbNoonShownToday) {
+      lbNoonShownToday = true;
       if (lbHideTimer) { clearTimeout(lbHideTimer); lbHideTimer = null; }
       showLeaderboard('all');
+      const duration = 3000 + Math.random() * 4000;
+      lbHideTimer = setTimeout(() => {
+        if (lbMode === 'all') hideLeaderboard();
+      }, duration);
     }
-  } else if (lbMode === 'all') {
-    hideLeaderboard();
+  } else {
+    // 离开午间窗口：重置标记，并立即收起残留的全榜
+    lbNoonShownToday = false;
+    if (lbMode === 'all') {
+      if (lbHideTimer) { clearTimeout(lbHideTimer); lbHideTimer = null; }
+      hideLeaderboard();
+    }
   }
 }
 
 function scheduleRandomTop3() {
   if (lbRandomTimer) clearTimeout(lbRandomTimer);
-  const wait = 45000 + Math.random() * 90000;
+  // 40~50 分钟随机间隔
+  const wait = 40 * 60 * 1000 + Math.random() * 10 * 60 * 1000;
   lbRandomTimer = setTimeout(() => {
     const now = new Date();
     const mins = now.getHours() * 60 + now.getMinutes();
