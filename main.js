@@ -490,9 +490,14 @@ if (!gotTheLock) {
     if (!exePath) return { ok: false, needChoose: true };
     if (!fs.existsSync(exePath)) return { ok: false, needChoose: true, error: '路径不存在' };
     try {
-      const child = spawn(exePath, [], { detached: true, stdio: 'ignore', windowsHide: false });
-      child.unref();
-      return { ok: true, path: exePath };
+      return await new Promise((resolve) => {
+        const child = spawn(exePath, [], { detached: true, stdio: 'ignore', windowsHide: false });
+        child.once('error', (err) => resolve({ ok: false, error: err.message || String(err) }));
+        child.once('spawn', () => {
+          child.unref();
+          resolve({ ok: true, path: exePath });
+        });
+      });
     } catch (err) {
       return { ok: false, error: String(err) };
     }
